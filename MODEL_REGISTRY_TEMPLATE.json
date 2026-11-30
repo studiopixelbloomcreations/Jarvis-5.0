@@ -1,0 +1,73 @@
+{
+  "app": {
+    "name": "J.A.R.V.I.S. 5.0",
+    "firstRun": true,
+    "defaultLanguage": "en",
+    "lowPowerMode": "auto"
+  },
+  "geminiLive": {
+    "enabled": true,
+    "provider": "google-gemini-live",
+    "liveModelId": "SET_VALIDATED_GEMINI_LIVE_MODEL_ID",
+    "voiceName": "Charon",
+    "credentialRef": "google-gemini-primary",
+    "audioInput": true,
+    "audioOutput": true,
+    "textFallback": true,
+    "noAlternateSpeechProvider": true
+  },
+  "nvidiaNim": {
+    "enabled": true,
+    "baseUrl": "https://integrate.api.nvidia.com/v1",
+    "credentialRef": "nvidia-nim-primary",
+    "profiles": [
+      {
+        "profileId": "nim.primary",
+        "modelId": "SET_VALIDATED_NIM_MODEL_ID",
+        "credentialRef": "nvidia-nim-primary",
+        "maxConcurrency": 2,
+        "capabilities": {
+          "toolCalling": false,
+          "structuredOutput": false,
+          "vision": false
+        }
+      },
+      {
+        "profileId": "nim.coding",
+        "modelId": "moonshotai/kimi-k3.1-pro",
+        "credentialRef": "nvidia-nim-kimi",
+        "maxConcurrency": 1,
+        "capabilities": {
+          "toolCalling": true,
+          "structuredOutput": true,
+          "vision": true
+        }
+      }
+    ]
+  },
+  "orchestrator": {
+    "maxConcurrentWorkers": 3,
+    "maxRepairCycles": 3,
+    "maxRetriesPerTransientFailure": 2,
+    "requireFourGatesForSystemChanges": true,
+    "taskRecoveryOnRestart": true
+  },
+  "security": {
+    "contextIsolation": true,
+    "rendererSandbox": true,
+    "nodeIntegration": false,
+    "requireConfirmationForHighImpact": true,
+    "redactSecretsFromLogs": true
+  },
+  "memory": {
+    "captureOnlyUsefulFacts": true,
+    "requireProvenance": true,
+    "secretFiltering": true,
+    "userCanEditExportDelete": true
+  },
+  "ui": {
+    "referenceImage": "assets/reference/JARVIS_UI_REFERENCE.png",
+    "reducedMotionSupported": true,
+    "lowPowerGraphSupported": true
+  }
+}
