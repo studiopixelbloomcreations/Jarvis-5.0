@@ -37,21 +37,48 @@ Close and reopen the terminal, then confirm `node -v` shows `v20.x` or `v22.x`.
 *If you must stay on Node 26*, the only alternative is installing **Visual Studio Build Tools** with the
 “Desktop development with C++” workload and re-running `npm ci` (slow, ~2–6 GB). The LTS route is faster.
 
-## 2. Clean install
+## 2. Get the code into your folder
+
+Target folder in this walkthrough: `C:\Users\thenu\Jarvis 5.0.1` (quote it — the path has spaces).
+
+**Empty folder** — clone straight into it:
 
 ```powershell
-cd "C:\Users\thenu\Jarvis 5.0"
+cd "C:\Users\thenu\Jarvis 5.0.1"
+git clone https://github.com/studiopixelbloomcreations/Jarvis-5.0.git .
+```
 
-# if a previous install failed, clear it first (EPERM means files were locked)
-Remove-Item -Recurse -Force node_modules, package-lock.json -ErrorAction SilentlyContinue
+**Already a clone** — just update:
 
+```powershell
+cd "C:\Users\thenu\Jarvis 5.0.1"
+git pull --ff-only
+```
+
+**Old copy copied by hand (not a git repo)** — reset it, keeping nothing but your own notes:
+
+```powershell
+cd "C:\Users\thenu\Jarvis 5.0.1"
+Remove-Item -Recurse -Force node_modules, dist -ErrorAction SilentlyContinue
+git init; git remote add origin https://github.com/studiopixelbloomcreations/Jarvis-5.0.git
+git fetch origin; git reset --hard origin/master
+```
+
+Do **not** delete `package-lock.json` — it is committed and pins the working versions.
+
+## 3. Clean install
+
+```powershell
+Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
+Remove-Item -Recurse -Force node_modules -ErrorAction SilentlyContinue   # only if a previous install failed
 npm ci
 ```
 
-`npm ci` must complete with **0 errors**. A native-module error here is always a Node-version mismatch
-(section 1), not a project problem.
+`npm ci` must finish with **0 errors**. A native-module error here is always a Node-version mismatch
+(section 1), not a project problem: with Node 20/22 and `better-sqlite3 ^12.11.1` a prebuilt binary is
+downloaded and no compiler is involved.
 
-## 3. Build and run
+## 4. Build and run
 
 ```powershell
 npm run doctor     # environment preflight: Node, driver, build output, port, data dir
@@ -68,7 +95,7 @@ Open the app and paste this token to pair this browser.
 
 Open <http://localhost:4173> and paste it. Keep the terminal open — closing it stops the service.
 
-## 4. First run inside the app
+## 5. First run inside the app
 
 1. Press **LEARN** to index `data\workspace` (five starter notes ship with the repo).
 2. Dock: `good morning` → real CPU/RAM telemetry, four gates, Workshop card.
@@ -76,7 +103,7 @@ Open <http://localhost:4173> and paste it. Keep the terminal open — closing it
 4. Dock: `find the note about model routing`.
 5. **Settings → Models** to add a Google key (Gemini Live voice) and NVIDIA NIM keys, then health-check.
 
-## 5. Windows-only capabilities become real here
+## 6. Windows-only capabilities become real here
 
 On `win32` the desktop adapters are live (they return `PLATFORM_UNSUPPORTED` on Linux):
 
@@ -89,13 +116,13 @@ On `win32` the desktop adapters are live (they return `PLATFORM_UNSUPPORTED` on 
 
 Allowlisted apps only (`src/server/tools/desktopTools.ts`). Arbitrary executables are deliberately refused.
 
-## 6. Where state lives
+## 7. Where state lives
 
 `data\` next to the project: `jarvis.sqlite` (database), `token.txt` (owner token, 0600-equivalent),
 `vault.key` + `vault.json` (encrypted credentials), `workspace\` (indexable notes), `backups\`.
 Delete the folder to start clean; nothing is written outside it.
 
-## 7. Updating from GitHub
+## 8. Updating from GitHub
 
 ```powershell
 git pull --ff-only
@@ -104,7 +131,7 @@ npm run build
 npm start
 ```
 
-## 8. Firewall
+## 9. Firewall
 
 The service binds `0.0.0.0`. Windows may ask for network access on first start — allow it for
 **private networks** only if you want to reach the app from another device on your LAN; otherwise
