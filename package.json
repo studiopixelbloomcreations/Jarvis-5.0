@@ -5,7 +5,7 @@
   "type": "module",
   "description": "J.A.R.V.I.S. 5.0 - browser-only voice-first personal assistant (React + TypeScript + Node backend + SQLite + Three.js)",
   "engines": {
-    "node": ">=20"
+    "node": ">=20 <27"
   },
   "scripts": {
     "dev": "tsx watch src/server/index.ts",
@@ -22,11 +22,13 @@
     "mcp:probe": "node scripts/mcp-probe.mjs",
     "sync": "bash scripts/sync.sh",
     "sync:status": "bash scripts/sync.sh --from-hook",
-    "backups": "node scripts/backup.mjs list"
+    "backups": "node scripts/backup.mjs list",
+    "doctor": "node scripts/doctor.mjs",
+    "prestart": "node scripts/doctor.mjs --fast"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
-    "better-sqlite3": "^11.10.0",
+    "better-sqlite3": "^12.11.1",
     "express": "^4.21.2",
     "ws": "^8.18.0",
     "zod": "^3.24.1"

@@ -1,0 +1,106 @@
+# Troubleshooting
+
+Start with `npm run doctor` — it checks Node, the SQLite driver, the build output, the port and the
+data directory, and prints the exact fix for whatever fails.
+
+---
+
+## `npm ci` fails building better-sqlite3 (`gyp ERR! find VS`)
+
+**Cause:** the native module has no prebuilt binary for your Node version, so npm tries to compile it
+and there is no C++ toolchain.
+
+Seen in the wild with Node **26.11.1** + `better-sqlite3@11.10.0`:
+
+```
+prebuild-install warn install No prebuilt binaries found (target=26.11.1 ... win32)
+gyp ERR! find VS ... Could not find any Visual Studio installation to use
+```
+
+**Fix (in order):**
+
+1. Use a supported Node LTS — `winget install OpenJS.NodeJS.LTS` (or `nvm install 22.14.0` / `nvm use 22.14.0`).
+2. This repository now pins `better-sqlite3@^12.11.1`, which declares support for Node 20–26 and ships
+   Windows x64 prebuilds. Pull the latest commit and reinstall:
+   ```powershell
+   git pull --ff-only
+   Remove-Item -Recurse -Force node_modules
+   npm ci
+   ```
+3. Last resort on an unusual Node version: install Visual Studio Build Tools with the
+   “Desktop development with C++” workload, then `npm ci` again.
+
+## `npm ci` fails with `EPERM: operation not permitted, rmdir ...node_modules\...`
+
+**Cause:** files are locked by another process (antivirus scan, VS Code, Explorer preview, a running
+`node`/`tsc` watcher).
+
+```powershell
+Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
+Remove-Item -Recurse -Force node_modules
+npm ci
+```
+
+If it persists: reboot (or pause real-time AV scanning for the project folder) and retry.
+
+## `'tsc' is not recognized as an internal or external command`
+
+`npm ci` did not complete, so `devDependencies` (TypeScript, Vite) are absent. Fix the install first —
+do **not** install a global `tsc`. Verify with `npm run doctor` then `npm run build`.
+
+## `Error: Cannot find module '...\dist\server\src\server\index.js'`
+
+The build never ran. `npm run build` must succeed first (it produces `dist/server` and `dist/web`).
+
+## `Port 4173 is already in use`
+
+Another instance is running.
+
+```powershell
+Get-NetTCPConnection -LocalPort 4173 | Select-Object OwningProcess
+Stop-Process -Id <pid>
+```
+
+Or start on another port: `$env:JARVIS_PORT=4200; npm start`.
+
+## The browser says “unauthorized” / pairing fails
+
+The token changed (a new `data\token.txt` is generated when the data directory is recreated).
+Copy the token printed by `npm start`, or set a fixed one:
+
+```powershell
+$env:JARVIS_AUTH_TOKEN="my-long-random-owner-token"; npm start
+```
+
+## Everything shows `CONFIGURATION_REQUIRED`
+
+Expected with no credentials. Models are configuration, not code: **Settings → Models** → store a
+Google key (`google-gemini-primary`) and/or a NVIDIA NIM key (`nvidia-nim-primary`), set the **exact**
+model id, then press **Health check**. `SET_...` placeholder ids are intentionally rejected.
+See `docs/MODEL_SETUP.md`.
+
+## Voice stays `UNCONFIGURED`
+
+Needs three things, in this order: a Google credential, the exact Gemini Live model id on the
+`gemini.live` profile, and a browser microphone permission. Charon is a *voice name*, not a model id —
+they are separate fields by design. There is no fallback speech engine in this build.
+
+## `desktop.*` tools return `PLATFORM_UNSUPPORTED`
+
+You are not on Windows (or the backend is running under WSL/Linux). Run the service natively on the
+Windows host — see `docs/WINDOWS_SETUP.md` §5.
+
+## Tasks end `BLOCKED` with `CREDENTIAL_MISSING`
+
+Working as designed: research needs a search key, NIM synthesis needs a NIM key. The blocker names the
+exact remediation. Nothing is faked to turn it green.
+
+## `gate G4_REGRESSION` fails
+
+A knowledge invariant broke (dangling graph edge or FTS drift). The orchestrator repairs these
+automatically and re-runs the gates. If it persists, re-index from the app (**LEARN**) and check
+`npm run doctor` for a read-only data directory.
+
+## Sync to GitHub asks for credentials
+
+`docs/GITHUB_SYNC.md` — set `GITHUB_TOKEN` or add the deploy key in `~/.ssh/jarvis_deploy.pub`.

@@ -23,11 +23,14 @@ Nothing in this repository claims a capability that the tests do not support.
 
 ## Requirements
 
-- Node.js **20+** (verified on 20.20.2), npm 10+
+- Node.js **20 or 22 LTS** (`engines: >=20 <27`; verified on 20.20.2 and with `better-sqlite3` 12.11.1)
+- npm 10+
 - ~300 MB disk for `node_modules` (native `better-sqlite3` uses a prebuilt binary)
 - No GPU requirement. The galaxy degrades to a low-power mode and a list fallback.
 
 ## Install, build, run
+
+Windows users: see `docs/WINDOWS_SETUP.md` (PowerShell commands) and `npm run doctor` for a preflight check.
 
 ```bash
 npm ci            # or npm install
