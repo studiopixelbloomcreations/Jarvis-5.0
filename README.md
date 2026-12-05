@@ -88,6 +88,14 @@ docs/             architecture, agents, skills, security, model setup, test plan
 data/             runtime state (SQLite, vault, workspace roots) — never committed
 ```
 
+## Repository sync
+
+This workspace mirrors to <https://github.com/studiopixelbloomcreations/Jarvis-5.0> (branch `master`).
+`scripts/sync.sh` commits and pushes any change, and a `post-commit` hook runs it automatically, so the
+repository always matches the working tree. Authentication (PAT or SSH deploy key) and the exact
+commands are in `docs/GITHUB_SYNC.md`. Runtime state (`data/`, `dist/`, `node_modules/`) is never
+committed.
+
 ## Known limitations
 
 - No account integration is faked: connectors show `CONFIGURATION_REQUIRED` until real OAuth credentials exist.

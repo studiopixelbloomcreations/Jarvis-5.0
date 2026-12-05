@@ -17,9 +17,12 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "backup": "tsx src/server/tools/backup.ts backup",
-    "restore": "tsx src/server/tools/backup.ts restore",
-    "mcp:probe": "tsx src/server/tools/mcpProbe.ts"
+    "backup": "node scripts/backup.mjs backup",
+    "restore": "node scripts/backup.mjs restore",
+    "mcp:probe": "node scripts/mcp-probe.mjs",
+    "sync": "bash scripts/sync.sh",
+    "sync:status": "bash scripts/sync.sh --from-hook",
+    "backups": "node scripts/backup.mjs list"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
