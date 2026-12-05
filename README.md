@@ -54,12 +54,21 @@ The backend prints a one-time **owner token** at startup. Open the app and paste
 | `JARVIS_PORT` | HTTP port (default `4173`) |
 | `JARVIS_DATA_DIR` | Data directory (default `./data`) |
 | `JARVIS_ALLOWED_ROOTS` | Comma-separated filesystem roots the tool layer may touch (default `./data/workspace`) |
-| `JARVIS_AUTH_TOKEN` | Fixed owner token instead of the generated one |
-| `JARVIS_VAULT_KEY` | 32+ byte passphrase for the credential vault key |
+| `JARVIS_AUTH_TOKEN` | Fixed owner token instead of the generated one (16+ chars; shorter values are ignored with a warning) |
+| `JARVIS_VAULT_KEY` | Vault master passphrase (32+ chars; hashed with SHA-256 to the AES-256-GCM key) |
 | `GOOGLE_GEMINI_API_KEY` | Development bootstrap for the Gemini credential (prefer the in-app vault) |
 | `NVIDIA_NIM_API_KEY` | Development bootstrap for the NIM credential |
 
-`.env.example` contains placeholder names only. Real secrets belong in the encrypted vault (`Settings → Models & Credentials`), never in files, logs or the renderer.
+Variables can be set in the shell or written to a `.env` file next to `package.json` — it is read at
+startup, and a real environment variable always wins over the file. `.env` is git-ignored;
+`.env.example` is a committed **template with no values**, so never put secrets in it.
+Real provider credentials belong in the encrypted vault (`Settings → Models & Credentials`), never in
+files, logs or the renderer.
+
+```powershell
+Copy-Item .env.example .env     # then edit .env
+npm run doctor                  # shows which keys the file supplied (names only)
+```
 
 ## First five minutes
 

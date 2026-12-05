@@ -80,6 +80,21 @@ const reminderTimer = setInterval(() => {
   }
 }, 15_000);
 
+const envFile = services.env.envFile;
+if (envFile && envFile.applied.length > 0) {
+  logger.info('environment file applied', { file: envFile.path, keys: envFile.applied.sort() });
+} else if (envFile && envFile.ignored.length > 0) {
+  logger.info('environment file keys ignored (already set in the environment)', { keys: envFile.ignored.sort() });
+}
+const rawToken = process.env.JARVIS_AUTH_TOKEN?.trim();
+if (rawToken && rawToken.length < 16) {
+  logger.warn('JARVIS_AUTH_TOKEN ignored: 16+ characters required; the generated token in data/token.txt is in use');
+}
+const rawVaultKey = process.env.JARVIS_VAULT_KEY?.trim();
+if (rawVaultKey && rawVaultKey.length < 32) {
+  logger.warn('JARVIS_VAULT_KEY ignored: 32+ characters required; data/vault.key is in use');
+}
+
 const recovered = services.orchestrator.recoverOnStartup();
 const reconciled = services.knowledge.reconcileMissing();
 

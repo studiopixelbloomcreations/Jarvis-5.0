@@ -13,6 +13,46 @@ export interface Env {
   vaultKey: Buffer;
   isProd: boolean;
   appVersion: string;
+  /** Which .env file was read (if any) and the keys it supplied. Names only, never values. */
+  envFile?: { path: string; applied: string[]; ignored: string[] };
+}
+
+/**
+ * Minimal, dependency-free `.env` loader.
+ *
+ * Real environment variables always win, so an exported value can never be
+ * silently overridden by a file. Values are never logged, echoed or returned —
+ * only the key names are reported back.
+ */
+export function loadDotEnv(file = process.env.JARVIS_ENV_FILE ?? '.env'): { path: string; applied: string[]; ignored: string[] } {
+  const result: { path: string; applied: string[]; ignored: string[] } = { path: '', applied: [], ignored: [] };
+  if (!file || file === 'off' || file === 'none') return result;
+  const full = path.resolve(file);
+  result.path = full;
+  if (!fs.existsSync(full)) return result;
+  const text = fs.readFileSync(full, 'utf8');
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (!m) continue;
+    const key = m[1] as string;
+    let value = (m[2] ?? '').trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    } else {
+      const hash = value.indexOf(' #');
+      if (hash >= 0) value = value.slice(0, hash).trim();
+    }
+    if (!value) continue;
+    if (process.env[key] !== undefined) {
+      result.ignored.push(key);
+      continue;
+    }
+    process.env[key] = value;
+    result.applied.push(key);
+  }
+  return result;
 }
 
 function ensureDir(p: string): string {
@@ -53,6 +93,8 @@ function loadOrCreateVaultKey(dataDir: string): Buffer {
 }
 
 export function loadEnv(overrides: Partial<Env> = {}): Env {
+  // Tests supply their own environment; a developer's .env must not leak into them.
+  const envFile = process.env.VITEST ? { path: '.env', applied: [], ignored: [] } : loadDotEnv();
   const dataDir = ensureDir(path.resolve(overrides.dataDir ?? process.env.JARVIS_DATA_DIR ?? './data'));
   const allowedRootsRaw = process.env.JARVIS_ALLOWED_ROOTS ?? path.join(dataDir, 'workspace');
   const allowedRoots = allowedRootsRaw
@@ -72,7 +114,8 @@ export function loadEnv(overrides: Partial<Env> = {}): Env {
     authToken: overrides.authToken ?? loadOrCreateToken(dataDir),
     vaultKey: overrides.vaultKey ?? loadOrCreateVaultKey(dataDir),
     isProd: (process.env.NODE_ENV ?? 'production') === 'production',
-    appVersion: '5.0.0'
+    appVersion: '5.0.0',
+    envFile
   };
   return env;
 }

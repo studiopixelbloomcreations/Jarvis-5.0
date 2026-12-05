@@ -2,6 +2,7 @@
 // Preflight: fail fast with an actionable message instead of a stack trace.
 import fs from 'node:fs';
 import net from 'node:net';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 
 const args = new Set(process.argv.slice(2));
@@ -44,6 +45,31 @@ try {
 const serverEntry = path.join('dist', 'server', 'src', 'server', 'index.js');
 if (!fs.existsSync(serverEntry)) problems.push('Build output missing (dist/server). Run: npm run build');
 if (!fs.existsSync(path.join('dist', 'web', 'index.html'))) problems.push('Web bundle missing (dist/web). Run: npm run build');
+
+// --- .env handling (names only, never values)
+{
+  const envPath = path.resolve(process.env.JARVIS_ENV_FILE ?? '.env');
+  if (fs.existsSync(envPath)) {
+    const { loadDotEnv } = await import('../dist/server/src/server/core/env.js').catch(() => ({ loadDotEnv: null }));
+    const applied = loadDotEnv ? loadDotEnv(envPath).applied : [];
+    notes.push(`.env found (${applied.length} key(s) applied: ${applied.join(', ') || 'none — real env wins'})`);
+    const tracked = (() => {
+      try {
+        execFileSync('git', ['ls-files', '--error-unmatch', '.env'], { stdio: 'ignore' });
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    if (tracked) problems.push('.env is tracked by git — untrack it (git rm --cached .env) so secrets never reach GitHub.');
+  } else {
+    notes.push('no .env file (optional; environment variables or data/token.txt are enough)');
+  }
+  for (const [name, min] of [['JARVIS_AUTH_TOKEN', 16], ['JARVIS_VAULT_KEY', 32]]) {
+    const value = (process.env[name] ?? '').trim();
+    if (value && value.length < min) problems.push(`${name} is set but shorter than ${min} characters — it is ignored; use a longer value or unset it.`);
+  }
+}
 
 if (!fast) {
   const port = Number(process.env.JARVIS_PORT ?? 4173);

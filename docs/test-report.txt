@@ -4,119 +4,48 @@
 stderr | tests/ui/render.test.tsx > Render — HUD components > marks the reactor offline when voice is unconfigured (no fake listening state)
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 
- ✓ |ui| tests/ui/render.test.tsx > Render — HUD components > renders the left rail with real counts and the inspector hint
- ✓ |ui| tests/ui/render.test.tsx > Render — HUD components > shows the selected node with provenance and neighbours
- ✓ |ui| tests/ui/render.test.tsx > Render — HUD components > marks the reactor offline when voice is unconfigured (no fake listening state)
- ✓ |ui| tests/ui/render.test.tsx > Render — HUD components > renders the workshop with acceptance criteria and gate table
- ✓ |ui| tests/ui/render.test.tsx > Render — HUD components > submits a typed command from the dock and clears the field
- ✓ |node| tests/models.test.ts > MODELS — provider health, credential handling and bounded calls > reports CONFIGURATION_REQUIRED for a placeholder model id without touching the network (NIM-001)
- ✓ |node| tests/models.test.ts > MODELS — provider health, credential handling and bounded calls > reports HEALTHY only when the exact model id is present in the account list (NIM-001/NIM-002)
- ✓ |node| tests/models.test.ts > MODELS — provider health, credential handling and bounded calls > marks the profile UNAVAILABLE on a rejected key and never retries forever (NIM-003)
- ✓ |node| tests/models.test.ts > MODELS — provider health, credential handling and bounded calls > validates the exact Gemini Live model id separately from the voice name (VOI-002/VOI-003)
- ✓ |node| tests/models.test.ts > MODELS — provider health, credential handling and bounded calls > refuses a completion when the credential is missing, with the exact remediation
- ✓ |node| tests/models.test.ts > MODELS — provider health, credential handling and bounded calls > maps a rate limit to RATE_LIMITED and opens the breaker instead of fanning out (NIM-007)
- ✓ |node| tests/models.test.ts > MODELS — provider health, credential handling and bounded calls > returns the model id that actually served the request (NIM-005)
- ✓ |node| tests/models.test.ts > MODELS — provider health, credential handling and bounded calls > keeps credentials out of the exposed status payload
-{"ts":"2026-12-05T21:10:05.573Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
-{"ts":"2026-12-05T21:10:05.575Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxawp1x8_b20af2","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
-{"ts":"2026-12-05T21:10:05.674Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A13","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
-{"ts":"2026-12-05T21:10:05.675Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
-{"ts":"2026-12-05T21:10:05.676Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxawp206_d35bd9","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
- ✓ |node| tests/orchestrator.test.ts > ORC — task execution and four gates > completes a memory capture through all four gates (VER-005)
-{"ts":"2026-12-05T21:10:05.777Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
-{"ts":"2026-12-05T21:10:05.779Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxawp233_b0de01","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
- ✓ |node| tests/orchestrator.test.ts > ORC — task execution and four gates > answers from indexed notes and cites only retrieved sources
-{"ts":"2026-12-05T21:10:05.880Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
-{"ts":"2026-12-05T21:10:05.881Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxawp25x_5f1f15","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
- ✓ |node| tests/orchestrator.test.ts > ORC — task execution and four gates > says plainly when the knowledge base has no matching note
-{"ts":"2026-12-05T21:10:05.984Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
-{"ts":"2026-12-05T21:10:05.985Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxawp28s_7b3d83","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
- ✓ |node| tests/orchestrator.test.ts > ORC — task execution and four gates > evaluates arithmetic deterministically and re-verifies it (G2 recompute)
-{"ts":"2026-12-05T21:10:06.086Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
-{"ts":"2026-12-05T21:10:06.089Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxawp2bp_84041e","status":"BLOCKED","gates":["G1_REQUIREMENT_MATCH:FAIL","G2_EXECUTION_PROOF:FAIL","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
- ✓ |node| tests/orchestrator.test.ts > ORC — task execution and four gates > reports real telemetry without inventing values (WIN-010)
-{"ts":"2026-12-05T21:10:06.391Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
-{"ts":"2026-12-05T21:10:06.393Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxawp2k5_4629bc","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
- ✓ |node| tests/orchestrator.test.ts > ORC — task execution and four gates > blocks research honestly when no search provider is configured 304ms
-{"ts":"2026-12-05T21:10:06.795Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
-{"ts":"2026-12-05T21:10:06.797Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxawp2vc_e4fdb1","status":"CANCELLED","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
- ✓ |node| tests/orchestrator.test.ts > ORC — task execution and four gates > awaits permission and cancels cleanly when declined 403ms
-{"ts":"2026-12-05T21:10:06.898Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
-{"ts":"2026-12-05T21:10:06.899Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxawp2y8_764a8d","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
- ✓ |node| tests/orchestrator.test.ts > ORC — task execution and four gates > supports cancellation of a queued task
- ✓ |node| tests/orchestrator.test.ts > ORC — task execution and four gates > records an incident and never marks a failed verification COMPLETE (VER-001/VER-004)
-{"ts":"2026-12-05T21:10:07.080Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
-{"ts":"2026-12-05T21:10:07.082Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
-{"ts":"2026-12-05T21:10:07.083Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxawp339_d4d0fa","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
- ✓ |node| tests/verification.test.ts > VER — gate independence and adversarial behaviour > Gate 1 fails on a requirement mismatch and names the criterion (VER-001)
- ✓ |node| tests/verification.test.ts > VER — gate independence and adversarial behaviour > Gate 2 rejects when the tool failed but the agent claims success (VER-002)
- ✓ |node| tests/verification.test.ts > VER — gate independence and adversarial behaviour > Gate 3 fails when evidence carrying a secret appears (VER-003)
- ✓ |node| tests/verification.test.ts > VER — gate independence and adversarial behaviour > Gate 3 passes clean evidence and records that the reviewer is independent
- ✓ |node| tests/verification.test.ts > VER — gate independence and adversarial behaviour > Gate 4 fails on knowledge invariant drift and passes when repaired (VER-004)
- ✓ |node| tests/verification.test.ts > VER — gate independence and adversarial behaviour > Gate 2 rejects an unverifiable claim that carries no evidence at all
- ✓ |node| tests/verification.test.ts > VER — Gate 4 self-repair > repairs a dangling graph edge automatically instead of failing the task (VER-007)
- ✓ |node| tests/knowledge.test.ts > KNO — knowledge galaxy indexing > indexes selected markdown, with stable content-addressed ids (KNO-001/003)
- ✓ |node| tests/knowledge.test.ts > KNO — knowledge galaxy indexing > keeps an identical filename in two folders distinct (KNO-002)
- ✓ |node| tests/knowledge.test.ts > KNO — knowledge galaxy indexing > re-indexes only the changed file (KNO-004)
- ✓ |node| tests/knowledge.test.ts > KNO — knowledge galaxy indexing > builds wikilink edges and reports them in the snapshot
- ✓ |node| tests/knowledge.test.ts > KNO — knowledge galaxy indexing > searches with FTS and returns provenance (KNO-005)
- ✓ |node| tests/knowledge.test.ts > KNO — knowledge galaxy indexing > reports genuinely missing coverage instead of inventing an answer (KNO-006)
- ✓ |node| tests/knowledge.test.ts > KNO — knowledge galaxy indexing > keeps FTS and graph invariants true (KNO-012)
- ✓ |node| tests/knowledge.test.ts > KNO — knowledge galaxy indexing > captures a note into the galaxy and confirms on read-back (KNO-007)
- ✓ |node| tests/knowledge.test.ts > KNO — knowledge galaxy indexing > removes rows for files that disappear (recoverable indexing)
- ✓ |node| tests/knowledge.test.ts > KNO — totals and idempotent capture > reports totals that are not bounded by a render limit
- ✓ |node| tests/knowledge.test.ts > KNO — totals and idempotent capture > captures the same body twice without creating a second note (KNO-008)
- ✓ |node| tests/security.test.ts > SEC — path, secret, injection and permission boundaries > blocks path traversal and absolute escapes (SEC-006)
- ✓ |node| tests/security.test.ts > SEC — path, secret, injection and permission boundaries > blocks symlink escapes
- ✓ |node| tests/security.test.ts > SEC — path, secret, injection and permission boundaries > refuses an unallowlisted shell command even after confirmation (SEC-007)
- ✓ |node| tests/security.test.ts > SEC — path, secret, injection and permission boundaries > rejects malformed tool input at the schema boundary (SEC-002)
- ✓ |node| tests/security.test.ts > SEC — path, secret, injection and permission boundaries > requires confirmation for high-impact deletion before any effect (SEC-010 / WIN-005)
- ✓ |node| tests/security.test.ts > SEC — path, secret, injection and permission boundaries > honours emergency stop for mutating capabilities
- ✓ |node| tests/security.test.ts > SEC — path, secret, injection and permission boundaries > redacts provider secrets from logs and text (SEC-005 / EVO-008)
- ✓ |node| tests/security.test.ts > SEC — path, secret, injection and permission boundaries > refuses to persist a credential-looking memory (KNO-011)
- ✓ |node| tests/security.test.ts > SEC — path, secret, injection and permission boundaries > keeps the vault value out of the database and API surface
- ✓ |node| tests/security.test.ts > SEC — path, secret, injection and permission boundaries > does not grant permission from untrusted content (SEC-009)
-{"ts":"2026-12-05T21:10:07.340Z","level":"warn","msg":"interrupted tasks marked on startup","component":"core","count":1}
-{"ts":"2026-12-05T21:10:07.349Z","level":"info","msg":"knowledge reconciled with the filesystem","component":"core","removed":1}
- ✓ |node| tests/lifecycle.test.ts > LIFECYCLE — recovery, memory classes and graph reconciliation > marks a task left mid-flight by a previous process as INTERRUPTED (FND-005)
- ✓ |node| tests/lifecycle.test.ts > LIFECYCLE — recovery, memory classes and graph reconciliation > reports a duplicate memory instead of multiplying it (KNO-008)
- ✓ |node| tests/lifecycle.test.ts > LIFECYCLE — recovery, memory classes and graph reconciliation > flags a contradictory memory and keeps both records (KNO-009)
- ✓ |node| tests/lifecycle.test.ts > LIFECYCLE — recovery, memory classes and graph reconciliation > soft-deletes a memory and audits the decision (KNO-010)
- ✓ |node| tests/lifecycle.test.ts > LIFECYCLE — recovery, memory classes and graph reconciliation > exports memory with provenance and never exports a credential
- ✓ |node| tests/lifecycle.test.ts > LIFECYCLE — recovery, memory classes and graph reconciliation > removes graph rows for a file that disappears and keeps invariants true (KNO-012)
- ✓ |node| tests/lifecycle.test.ts > LIFECYCLE — recovery, memory classes and graph reconciliation > keeps the same note id across re-indexing the identical content (KNO-003)
- ✓ |node| tests/lifecycle.test.ts > LIFECYCLE — index reconciliation > drops rows for files deleted while the app was offline
- ✓ |node| tests/mcp.test.ts > MCP — real protocol client behaviour > registers as REVIEW_REQUIRED, never as connected (MCP-001)
- ✓ |node| tests/mcp.test.ts > MCP — real protocol client behaviour > connects over stdio, initialises and enumerates tools
- ✓ |node| tests/mcp.test.ts > MCP — real protocol client behaviour > refuses to invoke a tool that the owner has not enabled (MCP-003)
- ✓ |node| tests/mcp.test.ts > MCP — real protocol client behaviour > invokes the tool after a scoped grant (MCP-004)
- ✓ |node| tests/mcp.test.ts > MCP — real protocol client behaviour > reports health and then degrades after revocation (MCP-005/006)
- ✓ |node| tests/mcp.test.ts > MCP — real protocol client behaviour > survives a registry discovery failure without inventing entries
- ✓ |node| tests/api.test.ts > FND/API — authentication and lifecycle > exposes an unauthenticated health probe with no secrets
- ✓ |node| tests/api.test.ts > FND/API — authentication and lifecycle > rejects status without a bearer token (SEC-003)
- ✓ |node| tests/api.test.ts > FND/API — authentication and lifecycle > rejects a wrong token
- ✓ |node| tests/api.test.ts > FND/API — authentication and lifecycle > accepts the owner token and never returns credential values
- ✓ |node| tests/api.test.ts > FND/API — authentication and lifecycle > blocks cross-origin state changes
- ✓ |node| tests/api.test.ts > FND/API — authentication and lifecycle > validates task payloads with the shared schema
- ✓ |node| tests/api.test.ts > FND/API — authentication and lifecycle > rejects malformed model-profile updates
- ✓ |node| tests/api.test.ts > FND/API — authentication and lifecycle > persists knowledge across a service restart (FND-003)
- ✓ |node| tests/incidents.test.ts > EVO — incident learning lifecycle > creates a sanitized incident and redacts secrets (EVO-001/EVO-008)
- ✓ |node| tests/incidents.test.ts > EVO — incident learning lifecycle > deduplicates a repeat failure instead of multiplying records (EVO-002)
- ✓ |node| tests/incidents.test.ts > EVO — incident learning lifecycle > keeps a model suggestion as HYPOTHESIS, never verified (EVO-003)
- ✓ |node| tests/incidents.test.ts > EVO — incident learning lifecycle > refuses verification without a regression test id (EVO-004)
- ✓ |node| tests/incidents.test.ts > EVO — incident learning lifecycle > reopens a verified incident on recurrence (EVO-005)
- ✓ |node| tests/incidents.test.ts > EVO — incident learning lifecycle > exposes verified playbooks only
- ✓ |node| tests/build.test.ts > BUILD — production bundle hygiene > has an installable manifest with the required scripts
- ✓ |node| tests/build.test.ts > BUILD — production bundle hygiene > does not ship Electron or Tauri (browser-only runtime is mandated)
- ✓ |node| tests/build.test.ts > BUILD — production bundle hygiene > committed configuration contains no real credentials
- ✓ |node| tests/build.test.ts > BUILD — production bundle hygiene > ships a built web bundle that references only same-origin endpoints
- ✓ |node| tests/backup.test.ts > OPS — backup, integrity and rollback > creates a backup that passes an integrity check and lists it
- ✓ |node| tests/backup.test.ts > OPS — backup, integrity and rollback > restores a backup file and keeps a pre-rollback copy
- ✓ |node| tests/backup.test.ts > OPS — backup, integrity and rollback > refuses to restore a missing backup
- ✓ |node| tests/backup.test.ts > OPS — backup, integrity and rollback > stages an update and records the test gate decision
+ ✓ |ui| tests/ui/render.test.tsx (5 tests) 201ms
+ ✓ |node| tests/models.test.ts (8 tests) 99ms
+{"ts":"2026-12-05T21:35:18.450Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
+{"ts":"2026-12-05T21:35:18.452Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxaxlh9l_a2e3a5","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
+{"ts":"2026-12-05T21:35:18.551Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A13","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
+{"ts":"2026-12-05T21:35:18.552Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
+{"ts":"2026-12-05T21:35:18.553Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxaxlhcj_7c2050","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
+{"ts":"2026-12-05T21:35:18.654Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
+{"ts":"2026-12-05T21:35:18.656Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxaxlhfg_a83f48","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
+{"ts":"2026-12-05T21:35:18.757Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
+{"ts":"2026-12-05T21:35:18.758Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxaxlhib_ca3a26","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
+{"ts":"2026-12-05T21:35:18.861Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
+{"ts":"2026-12-05T21:35:18.863Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxaxlhl6_b5dc65","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
+{"ts":"2026-12-05T21:35:18.964Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
+{"ts":"2026-12-05T21:35:18.966Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxaxlho2_e665e9","status":"BLOCKED","gates":["G1_REQUIREMENT_MATCH:FAIL","G2_EXECUTION_PROOF:FAIL","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
+{"ts":"2026-12-05T21:35:19.268Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
+{"ts":"2026-12-05T21:35:19.269Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxaxlhwi_5189f5","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
+{"ts":"2026-12-05T21:35:19.671Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
+{"ts":"2026-12-05T21:35:19.672Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxaxli7n_413c5e","status":"CANCELLED","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
+{"ts":"2026-12-05T21:35:19.775Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
+{"ts":"2026-12-05T21:35:19.777Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxaxliak_ab0ca7","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
+ ✓ |node| tests/orchestrator.test.ts (9 tests) 1444ms
+   ✓ ORC — task execution and four gates > blocks research honestly when no search provider is configured 304ms
+   ✓ ORC — task execution and four gates > awaits permission and cancels cleanly when declined 402ms
+{"ts":"2026-12-05T21:35:19.955Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
+{"ts":"2026-12-05T21:35:19.957Z","level":"warn","msg":"specialist unavailable","component":"core","agentId":"A35","code":"CREDENTIAL_MISSING","error":"Profile \"nim.reasoning\" still has the placeholder model id (SET_VALIDATED_NIM_MODEL_ID). Set the exact provider model id."}
+{"ts":"2026-12-05T21:35:19.958Z","level":"info","msg":"task finalised","component":"core","taskId":"task_mxaxlifk_5d7599","status":"COMPLETE","gates":["G1_REQUIREMENT_MATCH:PASS","G2_EXECUTION_PROOF:PASS","G3_INDEPENDENT_REVIEW:PASS","G4_REGRESSION:PASS"]}
+ ✓ |node| tests/verification.test.ts (7 tests) 120ms
+ ✓ |node| tests/knowledge.test.ts (11 tests) 22ms
+ ✓ |node| tests/security.test.ts (10 tests) 16ms
+{"ts":"2026-12-05T21:35:20.218Z","level":"warn","msg":"interrupted tasks marked on startup","component":"core","count":1}
+{"ts":"2026-12-05T21:35:20.227Z","level":"info","msg":"knowledge reconciled with the filesystem","component":"core","removed":1}
+ ✓ |node| tests/lifecycle.test.ts (8 tests) 15ms
+ ✓ |node| tests/build.test.ts (6 tests) 5ms
+ ✓ |node| tests/env.test.ts (5 tests) 3ms
+ ✓ |node| tests/mcp.test.ts (6 tests) 420ms
+ ✓ |node| tests/api.test.ts (8 tests) 46ms
+ ✓ |node| tests/incidents.test.ts (6 tests) 8ms
+ ✓ |node| tests/backup.test.ts (4 tests) 30ms
 
- Test Files  12 passed (12)
-      Tests  86 passed (86)
-   Start at  21:10:03
-   Duration  4.64s (transform 447ms, setup 0ms, collect 1.23s, tests 2.40s, environment 638ms, prepare 112ms)
+ Test Files  13 passed (13)
+      Tests  93 passed (93)
+   Start at  21:35:16
+   Duration  4.81s (transform 517ms, setup 0ms, collect 1.36s, tests 2.43s, environment 638ms, prepare 116ms)
 

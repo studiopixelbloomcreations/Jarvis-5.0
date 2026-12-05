@@ -72,6 +72,29 @@ Copy the token printed by `npm start`, or set a fixed one:
 $env:JARVIS_AUTH_TOKEN="my-long-random-owner-token"; npm start
 ```
 
+## Where do `JARVIS_AUTH_TOKEN` and `JARVIS_VAULT_KEY` come from?
+
+Neither has a "correct" value — you choose them, or you leave them empty and the app generates them.
+
+| Variable | What it is | Rules | If you leave it empty |
+|---|---|---|---|
+| `JARVIS_AUTH_TOKEN` | The owner password the browser presents to the local API | any string, **16+ characters** (shorter values are ignored with a warning) | a random 32-byte token is generated and written to `data/token.txt`, then printed at startup |
+| `JARVIS_VAULT_KEY` | Master passphrase for the credential vault | **32+ characters**; hashed with SHA-256 into the AES-256-GCM key | a random key file `data/vault.key` (0600) is generated and used |
+
+Put them in a `.env` file next to `package.json` (copy `.env.example`) or export them in the shell;
+`.env` is read automatically and a real environment variable always wins. **Never** put real values in
+`.env.example` — it is committed and pushed to GitHub.
+
+Generate strong values:
+
+```powershell
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+```
+
+**Warning:** changing `JARVIS_VAULT_KEY` (or adding one after credentials were stored with the generated
+key) makes existing vault entries undecryptable — the app will report those credentials as missing. Re-enter
+them in Settings → Models & Credentials. Rotate the owner token any time; it only invalidates paired browsers.
+
 ## Everything shows `CONFIGURATION_REQUIRED`
 
 Expected with no credentials. Models are configuration, not code: **Settings → Models** → store a
