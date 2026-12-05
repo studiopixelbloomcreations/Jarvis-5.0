@@ -66,3 +66,16 @@ and evidence, Apps/MCP panel, Memory, Incidents, Settings.
 ## Standing rules that shaped the build
 No mocks in the product, no placeholder success states, no secrets in the bundle, no unverified claims.
 Every "not verified" line in the docs is a real limitation of this environment, not a shortcut.
+
+## Phase 9 — repository mirroring
+The workspace mirrors to `https://github.com/studiopixelbloomcreations/Jarvis-5.0` (branch `master`).
+Authentication is an SSH deploy key (`~/.ssh/jarvis_deploy`, write access, repo-scoped). `scripts/sync.sh`
+reapplies the identity and remote on every run because the workspace snapshot does not preserve
+`.git/config`, commits pending work, and pushes only when local HEAD differs from the remote branch.
+`.git/hooks/post-commit` invokes it after every commit, so no edit can be left un-pushed; its output is
+appended to `.git/sync.log`.
+
+Verified after the key was registered: `ssh -T git@github.com` → *successfully authenticated*,
+`npm run sync` → `pushed to …/tree/master`, remote `refs/heads/master` == local `HEAD`,
+and a fresh clone contains 10 commits / 119 files, `better-sqlite3 ^12.11.1`, `engines >=20 <27`,
+with zero runtime artefacts (`data/`, `dist/`, `node_modules/` are ignored).
