@@ -1,0 +1,433 @@
+import express, { type Request, type Response, type NextFunction } from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Services } from './core/services.js';
+import { listCapabilities, platformFacts } from './core/capabilities.js';
+import { agentInfos } from './core/agents.js';
+import {
+  CaptureSchema,
+  ConfirmDecisionSchema,
+  CredentialUpsertSchema,
+  IndexFolderSchema,
+  McpRegisterSchema,
+  MemoryUpdateSchema,
+  ModelProfileUpdateSchema,
+  SearchQuerySchema,
+  TaskRequestSchema
+} from '../shared/contracts.js';
+import { redact, logger } from './core/logging.js';
+
+const sha = (s: string): Buffer => crypto.createHash('sha256').update(s).digest();
+
+export function createApp(services: Services): express.Express {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '1mb' }));
+
+  // Same-origin style protection: refuse cross-site state changes.
+  app.use((req, res, next) => {
+    if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) {
+      const origin = req.headers.origin;
+      if (origin) {
+        try {
+          const o = new URL(origin);
+          if (o.host !== req.headers.host) {
+            res.status(403).json({ error: 'Cross-origin request rejected.' });
+            return;
+          }
+        } catch {
+          res.status(403).json({ error: 'Invalid origin.' });
+          return;
+        }
+      }
+    }
+    next();
+  });
+
+  const requireAuth = (req: Request, res: Response, next: NextFunction): void => {
+    const header = req.headers.authorization ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (!token || !crypto.timingSafeEqual(sha(token), sha(services.env.authToken))) {
+      res.status(401).json({ error: 'Unauthorized. Provide the owner token from data/token.txt.' });
+      return;
+    }
+    next();
+  };
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, version: services.env.appVersion, time: new Date().toISOString() });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!token || !crypto.timingSafeEqual(sha(token), sha(services.env.authToken))) {
+      services.db.audit({ actor: 'anonymous', action: 'AUTH_FAILED', decision: 'DENY', target: req.ip });
+      res.status(401).json({ ok: false, error: 'Invalid token.' });
+      return;
+    }
+    services.db.audit({ actor: 'user', action: 'AUTH_OK', decision: 'ALLOW', target: req.ip });
+    res.json({ ok: true, version: services.env.appVersion });
+  });
+
+  const api = express.Router();
+  api.use(requireAuth);
+
+  const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) => (req: Request, res: Response) => {
+    fn(req, res).catch((err: Error) => {
+      logger.error('route failed', { path: req.path, error: err.message });
+      if (!res.headersSent) res.status(500).json({ error: redact(err.message) });
+    });
+  };
+
+  /* ------------------------------ status ---------------------------- */
+  api.get('/status', (_req, res) => {
+    const totals = services.knowledge.totals();
+    res.json({
+      version: services.env.appVersion,
+      platform: platformFacts(),
+      caps: { nodeCount: totals.notes, edgeCount: totals.edges, categories: totals.categories },
+      providers: services.models.status(),
+      voice: services.voice.status(),
+      capabilities: listCapabilities(),
+      agents: agentInfos().length,
+      emergencyStop: services.permissions.isEmergencyStopped(),
+      counts: {
+        tasks: services.db.listTasks(500).length,
+        memories: services.db.listMemories(500).length,
+        incidents: services.db.listIncidents(500).length,
+        mcpServers: services.db.listMcpServers().length,
+        notes: totals.notes
+      },
+      allowedRoots: services.env.allowedRoots
+    });
+  });
+
+  api.get('/capabilities', (_req, res) => res.json({ capabilities: listCapabilities(), tools: services.tools.list() }));
+  api.get('/agents', (_req, res) => res.json({ agents: agentInfos(), profiles: services.models.profiles() }));
+
+  /* ------------------------------- tasks ---------------------------- */
+  api.post('/tasks', (req, res) => {
+    const parsed = TaskRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid task request.', issues: parsed.error.issues });
+      return;
+    }
+    const { taskId } = services.orchestrator.submit({ text: parsed.data.text, source: parsed.data.source, conversationId: parsed.data.conversationId });
+    res.status(202).json({ taskId, status: 'PLANNING' });
+  });
+
+  api.get('/tasks', (req, res) => {
+    const limit = Math.min(Number(req.query.limit ?? 40), 200);
+    res.json({
+      tasks: services.db.listTasks(limit).map((t) => ({
+        id: t.id,
+        status: t.status,
+        summary: t.summary,
+        intent: t.intent,
+        risk: t.risk,
+        source: t.source,
+        createdAt: t.createdAt,
+        completedAt: t.completedAt
+      }))
+    });
+  });
+
+  api.get('/tasks/:id', (req, res) => {
+    const task = services.db.getTask(String(req.params.id));
+    if (!task) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    res.json({
+      task: {
+        id: task.id,
+        status: task.status,
+        requestText: task.requestText,
+        intent: task.intent,
+        risk: task.risk,
+        createdAt: task.createdAt,
+        completedAt: task.completedAt,
+        criteria: JSON.parse(task.criteriaJson)
+      },
+      plan: services.orchestrator.getPlanFor(task.id),
+      gates: services.db.listGates(task.id),
+      evidence: services.db.listEvidence(task.id),
+      result: services.orchestrator.getTaskResult(task.id)
+    });
+  });
+
+  api.post('/tasks/:id/cancel', (req, res) => {
+    res.json({ ok: services.orchestrator.cancel(String(req.params.id)) });
+  });
+
+  api.post('/tasks/:id/confirmation', (req, res) => {
+    const parsed = ConfirmDecisionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid confirmation payload.' });
+      return;
+    }
+    res.json({ ok: services.orchestrator.decideConfirmation(parsed.data.confirmationId, parsed.data.approve) });
+  });
+
+  /* ------------------------------ graph ----------------------------- */
+  api.get('/graph', (req, res) => {
+    const limit = Math.min(Number(req.query.limit ?? 1500), 5000);
+    const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : null;
+    const query = typeof req.query.q === 'string' && req.query.q ? req.query.q : null;
+    res.json(services.knowledge.snapshot({ limitNodes: limit, category, query }));
+  });
+
+  api.get('/graph/node/:id', (req, res) => {
+    const note = services.knowledge.getNote(String(req.params.id));
+    if (!note) {
+      res.status(404).json({ error: 'Node not found.' });
+      return;
+    }
+    res.json({ note, ...services.knowledge.neighbours(String(req.params.id)) });
+  });
+
+  api.get('/knowledge/sources', (_req, res) => res.json({ sources: services.knowledge.listSourceFolders(), allowedRoots: services.env.allowedRoots }));
+
+  api.post('/knowledge/index', asyncRoute(async (req, res) => {
+    const parsed = IndexFolderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid index request.', issues: parsed.error.issues });
+      return;
+    }
+    const decision = services.permissions.check('knowledge.index_folder', parsed.data.path);
+    if (decision.decision === 'DENY') {
+      res.status(403).json({ error: decision.reason });
+      return;
+    }
+    const report = services.knowledge.indexFolder(parsed.data.path, parsed.data.category);
+    services.db.audit({ actor: 'user', action: 'KNOWLEDGE_INDEXED', capability: 'knowledge.index_folder', target: parsed.data.path, decision: 'ALLOW', detail: `${report.inserted} new / ${report.updated} updated` });
+    res.json({ report, graph: services.knowledge.snapshot({ limitNodes: 1 }) });
+  }));
+
+  api.post('/knowledge/search', (req, res) => {
+    const parsed = SearchQuerySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid search request.' });
+      return;
+    }
+    res.json({ hits: services.knowledge.search(parsed.data.q, parsed.data.limit ?? 12) });
+  });
+
+  api.post('/capture', (req, res) => {
+    const parsed = CaptureSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid capture payload.', issues: parsed.error.issues });
+      return;
+    }
+    const created = services.knowledge.capture(parsed.data.text, parsed.data.category, parsed.data.title);
+    const note = services.db.getNote(created.noteId);
+    if (!note) {
+      res.status(500).json({ error: 'Capture was written but not confirmed on read-back.' });
+      return;
+    }
+    res.json({ note: { id: note.id, title: note.title, category: note.category, path: note.path }, graph: services.knowledge.snapshot({ limitNodes: 1 }) });
+  });
+
+  /* ------------------------------ memory ---------------------------- */
+  api.get('/memory', (_req, res) => res.json({ memories: services.memory.list() }));
+  api.get('/memory/export', (_req, res) => {
+    res.setHeader('content-disposition', 'attachment; filename="jarvis-memory-export.json"');
+    res.json(services.memory.exportAll());
+  });
+  api.patch('/memory/:id', (req, res) => {
+    const parsed = MemoryUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid memory update.' });
+      return;
+    }
+    res.json({ ok: services.memory.update(String(req.params.id), parsed.data) });
+  });
+  api.delete('/memory/:id', (req, res) => res.json({ ok: services.memory.remove(String(req.params.id)) }));
+
+  /* ------------------------------ models ---------------------------- */
+  api.get('/models', (_req, res) => res.json({ profiles: services.models.status(), raw: services.models.profiles() }));
+  api.post('/models/:profileId', (req, res) => {
+    const parsed = ModelProfileUpdateSchema.safeParse({ ...req.body, profileId: String(req.params.profileId) });
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid profile update.', issues: parsed.error.issues });
+      return;
+    }
+    const { profileId, ...patch } = parsed.data;
+    services.db.updateModelProfile(profileId, patch);
+    services.db.audit({ actor: 'user', action: 'MODEL_PROFILE_UPDATED', target: profileId, decision: 'ALLOW' });
+    res.json({ profiles: services.models.status() });
+  });
+  api.post('/models/:profileId/health', asyncRoute(async (req, res) => {
+    const result = await services.models.healthCheck(String(req.params.profileId));
+    res.json(result);
+  }));
+
+  api.get('/credentials', (_req, res) => res.json({ credentials: services.vault.list() }));
+  api.post('/credentials', (req, res) => {
+    const parsed = CredentialUpsertSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid credential payload.' });
+      return;
+    }
+    services.vault.set(parsed.data.id, parsed.data.label, parsed.data.value);
+    services.db.audit({ actor: 'user', action: 'CREDENTIAL_STORED', target: parsed.data.id, decision: 'ALLOW', detail: 'value encrypted in vault; never logged' });
+    res.json({ ok: true, credentials: services.vault.list() });
+  });
+  api.delete('/credentials/:id', (req, res) => {
+    const ok = services.vault.remove(String(req.params.id));
+    services.db.audit({ actor: 'user', action: 'CREDENTIAL_REMOVED', target: String(req.params.id), decision: ok ? 'ALLOW' : 'ERROR' });
+    res.json({ ok });
+  });
+
+  /* ------------------------------- MCP ------------------------------ */
+  api.get('/apps/mcp', (_req, res) => res.json({ servers: services.mcp.list() }));
+  api.post('/apps/mcp', (req, res) => {
+    const parsed = McpRegisterSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid server registration.', issues: parsed.error.issues });
+      return;
+    }
+    const { id } = services.mcp.register(parsed.data as never);
+    res.status(201).json({ id, servers: services.mcp.list() });
+  });
+  api.post('/apps/mcp/discover', asyncRoute(async (_req, res) => {
+    const result = await services.mcp.discover();
+    res.json(result);
+  }));
+  api.post('/apps/mcp/:id/connect', asyncRoute(async (req, res) => {
+    const result = await services.mcp.connect(String(req.params.id));
+    res.json({ ...result, servers: services.mcp.list() });
+  }));
+  api.post('/apps/mcp/:id/health', asyncRoute(async (req, res) => {
+    const result = await services.mcp.healthCheck(String(req.params.id));
+    res.json({ ...result, servers: services.mcp.list() });
+  }));
+  api.post('/apps/mcp/:id/disconnect', asyncRoute(async (req, res) => {
+    await services.mcp.disconnect(String(req.params.id));
+    res.json({ ok: true, servers: services.mcp.list() });
+  }));
+  api.post('/apps/mcp/:id/tools/:tool', (req, res) => {
+    const enabled = Boolean(req.body?.enabled);
+    services.mcp.setToolEnabled(String(req.params.id), String(req.params.tool), enabled);
+    res.json({ ok: true, servers: services.mcp.list() });
+  });
+  api.post('/apps/mcp/:id/tools/:tool/invoke', asyncRoute(async (req, res) => {
+    const result = await services.mcp.invoke(String(req.params.id), String(req.params.tool), (req.body?.args ?? {}) as Record<string, unknown>, 'manual');
+    res.json(result);
+  }));
+
+  /* ---------------------------- incidents --------------------------- */
+  api.get('/incidents', (_req, res) => res.json({ incidents: services.incidents.list() }));
+  api.post('/incidents/:id/hypothesis', (req, res) => {
+    const text = String(req.body?.hypothesis ?? '').slice(0, 2000);
+    if (!text) {
+      res.status(400).json({ error: 'hypothesis is required.' });
+      return;
+    }
+    services.incidents.setHypothesis(String(req.params.id), text);
+    res.json({ incidents: services.incidents.list() });
+  });
+  api.post('/incidents/:id/verify', (req, res) => {
+    const regressionTestId = String(req.body?.regressionTestId ?? '');
+    const evidence = Array.isArray(req.body?.evidence) ? (req.body.evidence as string[]) : [];
+    const result = services.incidents.promoteToVerified(String(req.params.id), { regressionTestId, evidence });
+    res.status(result.ok ? 200 : 400).json({ ...result, incidents: services.incidents.list() });
+  });
+
+  /* ---------------------------- permissions ------------------------- */
+  api.get('/permissions', (_req, res) => res.json({ grants: services.db.listGrants(), emergencyStop: services.permissions.isEmergencyStopped() }));
+  api.post('/permissions', (req, res) => {
+    const capabilityId = String(req.body?.capabilityId ?? '');
+    const scope = String(req.body?.scope ?? 'none');
+    const decision = req.body?.decision === 'DENY' ? 'DENY' : 'ALLOW';
+    services.permissions.grant(capabilityId, scope, decision);
+    res.json({ grants: services.db.listGrants() });
+  });
+  api.post('/emergency-stop', (req, res) => {
+    const engage = Boolean(req.body?.engage);
+    services.permissions.setEmergencyStop(engage);
+    res.json({ emergencyStop: services.permissions.isEmergencyStopped() });
+  });
+
+  api.get('/audit', (_req, res) => res.json({ audit: services.db.listAudit(200) }));
+
+  /* ------------------------------ backup ---------------------------- */
+  api.post('/backup', asyncRoute(async (_req, res) => {
+    const result = await services.tools.invoke({ toolId: 'backup.create', input: {}, taskId: 'manual', actor: 'user' });
+    res.json(result);
+  }));
+  api.get('/backups', asyncRoute(async (_req, res) => {
+    const result = await services.tools.invoke({ toolId: 'backup.list', input: {}, taskId: 'manual', actor: 'user' });
+    res.json(result);
+  }));
+  api.post('/updates/stage', asyncRoute(async (_req, res) => {
+    const record = await services.updates.stage();
+    res.json(record);
+  }));
+  api.get('/updates', (_req, res) => res.json({ updates: services.updates.list() }));
+  api.post('/updates/rollback', (req, res) => {
+    const backupPath = String(req.body?.backupPath ?? '');
+    res.json(services.updates.rollback(backupPath));
+  });
+
+  /* ------------------------------- voice ---------------------------- */
+  api.get('/voice', (_req, res) => res.json({ voice: services.voice.status(), config: services.voice.config() }));
+  api.post('/voice/start', asyncRoute(async (_req, res) => {
+    const result = await services.voice.start();
+    res.json({ ...result, voice: services.voice.status() });
+  }));
+  api.post('/voice/stop', asyncRoute(async (_req, res) => {
+    await services.voice.stop();
+    res.json({ voice: services.voice.status() });
+  }));
+  api.post('/voice/mute', (req, res) => {
+    services.voice.setMuted(Boolean(req.body?.muted));
+    res.json({ voice: services.voice.status() });
+  });
+  api.post('/voice/text', (req, res) => {
+    const text = String(req.body?.text ?? '').slice(0, 2000);
+    services.voice.sendText(text);
+    res.json({ ok: true, voice: services.voice.status() });
+  });
+
+  /* ----------------------------- settings --------------------------- */
+  api.get('/settings', (_req, res) => {
+    res.json({
+      settings: {
+        'voice.voiceName': services.db.getSetting('voice.voiceName') ?? 'Charon',
+        'search.provider': services.db.getSetting('search.provider'),
+        'search.credentialRef': services.db.getSetting('search.credentialRef')
+      }
+    });
+  });
+  api.post('/settings', (req, res) => {
+    const entries = Object.entries((req.body ?? {}) as Record<string, unknown>);
+    for (const [k, v] of entries) {
+      if (!/^[\w.]{2,60}$/.test(k)) continue;
+      services.db.setSetting(k, String(v).slice(0, 2000));
+    }
+    services.db.audit({ actor: 'user', action: 'SETTINGS_UPDATED', target: Object.keys(req.body ?? {}).join(','), decision: 'ALLOW' });
+    res.json({ ok: true });
+  });
+
+  app.use('/api', api);
+
+  /* --------------------------- static web --------------------------- */
+  if (fs.existsSync(services.env.webDist)) {
+    app.use(express.static(services.env.webDist, { index: 'index.html', maxAge: '1h' }));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
+        next();
+        return;
+      }
+      res.sendFile(path.join(services.env.webDist, 'index.html'));
+    });
+  } else {
+    app.get('/', (_req, res) => {
+      res.status(503).type('text/plain').send('The web bundle has not been built yet. Run `npm run build:web` (or `npm run build`).');
+    });
+  }
+
+  return app;
+}

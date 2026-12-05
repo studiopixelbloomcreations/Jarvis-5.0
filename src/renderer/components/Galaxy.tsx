@@ -1,0 +1,482 @@
+import { useEffect, useMemo, useRef } from 'react';
+import * as THREE from 'three';
+import type { GraphEdge, GraphNode } from '../../shared/contracts';
+import { categoryColor } from '../lib/colors';
+
+export interface GalaxyProps {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  categories: Array<{ name: string; count: number }>;
+  selectedIds: string[];
+  onSelect: (id: string, additive: boolean) => void;
+  focusId: string | null;
+  view: 'orbit' | 'top' | 'fit';
+  options: { labels: boolean; focusMode: boolean; holo: boolean; reflex: boolean };
+  lowPower: boolean;
+  reducedMotion: boolean;
+  forces: { repel: number; linkLength: number };
+  onFrameStats?: (stats: { fps: number; drawMs: number; nodes: number; edges: number }) => void;
+}
+
+interface NodeLayout {
+  node: GraphNode;
+  position: THREE.Vector3;
+  color: THREE.Color;
+  radius: number;
+}
+
+function seededRandom(seed: number): () => number {
+  let s = seed % 2147483647;
+  if (s <= 0) s += 2147483646;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+function hashString(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+/** Deterministic clustered layout — no array index is ever used as identity. */
+function layoutNodes(nodes: GraphNode[], edges: GraphEdge[], categories: string[], forces: { repel: number; linkLength: number }): NodeLayout[] {
+  const rand = seededRandom(1337);
+  const centers = new Map<string, THREE.Vector3>();
+  const clusterCount = Math.max(categories.length, 1);
+  categories.forEach((cat, i) => {
+    const golden = Math.PI * (3 - Math.sqrt(5));
+    const y = clusterCount === 1 ? 0 : 1 - (i / (clusterCount - 1)) * 2;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = golden * i;
+    const spread = 78 + forces.repel * 0.8;
+    centers.set(cat, new THREE.Vector3(Math.cos(theta) * r * spread, y * spread * 0.62, Math.sin(theta) * r * spread));
+  });
+  const fallback = new THREE.Vector3(0, 0, 0);
+  const byId = new Map<string, NodeLayout>();
+
+  for (const node of nodes) {
+    const center = centers.get(node.category) ?? fallback;
+    const jitter = 26 + rand() * 30;
+    const position = center
+      .clone()
+      .add(new THREE.Vector3((rand() - 0.5) * jitter * 2, (rand() - 0.5) * jitter * 1.5, (rand() - 0.5) * jitter * 2));
+    const radius = 1.8 + Math.min(6.2, Math.sqrt(node.degree + 1) * 1.5);
+    byId.set(node.id, {
+      node,
+      position,
+      color: new THREE.Color(categoryColor(node.category, categories)),
+      radius
+    });
+  }
+
+  // A few link-relaxation passes so connected notes drift together.
+  const passes = 26;
+  for (let p = 0; p < passes; p += 1) {
+    for (const edge of edges) {
+      const a = byId.get(edge.source);
+      const b = byId.get(edge.target);
+      if (!a || !b) continue;
+      const delta = b.position.clone().sub(a.position);
+      const dist = delta.length() || 0.001;
+      const desired = 20 + forces.linkLength * 0.45;
+      const correction = delta.multiplyScalar(((dist - desired) / dist) * 0.06);
+      a.position.add(correction);
+      b.position.sub(correction);
+    }
+  }
+  return [...byId.values()];
+}
+
+function makeLabelSprite(text: string, color: string): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  const scale = 2;
+  canvas.width = 256 * scale;
+  canvas.height = 32 * scale;
+  const ctx = canvas.getContext('2d')!;
+  ctx.scale(scale, scale);
+  ctx.font = '600 15px ui-sans-serif, system-ui, sans-serif';
+  ctx.fillStyle = color;
+  ctx.textBaseline = 'middle';
+  const label = text.length > 22 ? `${text.slice(0, 21)}…` : text;
+  ctx.fillText(label, 4, 16);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.minFilter = THREE.LinearFilter;
+  const material = new THREE.SpriteMaterial({ map: texture, transparent: true, opacity: 0.82, depthWrite: false });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.set(34, 4.25, 1);
+  return sprite;
+}
+
+export default function Galaxy(props: GalaxyProps): JSX.Element {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const stateRef = useRef<{
+    renderer: THREE.WebGLRenderer;
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    mesh: THREE.InstancedMesh;
+    edgeGeometry: THREE.BufferGeometry;
+    pathLine: THREE.Line;
+    labels: THREE.Sprite[];
+    layout: NodeLayout[];
+    indexOf: Map<string, number>;
+    disposed: boolean;
+  } | null>(null);
+  const cameraState = useRef({ yaw: 0.35, pitch: 0.22, distance: 330, target: new THREE.Vector3(), autoRotate: true });
+  const animRef = useRef<{ from: THREE.Vector3; to: THREE.Vector3; fromDist: number; toDist: number; t0: number } | null>(null);
+  const highlightRef = useRef<{ selected: Set<string>; neighbours: Set<string> }>({ selected: new Set(), neighbours: new Set() });
+
+  const categories = useMemo(() => props.categories.map((c) => c.name), [props.categories]);
+  const layout = useMemo(() => layoutNodes(props.nodes, props.edges, categories, props.forces), [props.nodes, props.edges, categories, props.forces]);
+
+  // Build / rebuild the scene whenever the graph data changes.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const width = host.clientWidth || 800;
+    const height = host.clientHeight || 600;
+    const renderer = new THREE.WebGLRenderer({ antialias: !props.lowPower, alpha: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, props.lowPower ? 1 : 2));
+    renderer.setSize(width, height, false);
+    host.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x04070c, 0.0016);
+    const camera = new THREE.PerspectiveCamera(52, width / height, 1, 4000);
+    camera.position.set(0, 60, cameraState.current.distance);
+
+    const geometry = new THREE.SphereGeometry(1, props.lowPower ? 8 : 14, props.lowPower ? 6 : 10);
+    const material = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 });
+    const mesh = new THREE.InstancedMesh(geometry, material, Math.max(layout.length, 1));
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    const indexOf = new Map<string, number>();
+    layout.forEach((entry, i) => {
+      indexOf.set(entry.node.id, i);
+      dummy.position.copy(entry.position);
+      dummy.scale.setScalar(entry.radius);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+      mesh.setColorAt(i, color.copy(entry.color));
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    scene.add(mesh);
+
+    // Edges
+    const positions = new Float32Array(props.edges.length * 6);
+    const colors = new Float32Array(props.edges.length * 6);
+    props.edges.forEach((edge, i) => {
+      const a = layout[indexOf.get(edge.source) ?? -1];
+      const b = layout[indexOf.get(edge.target) ?? -1];
+      if (!a || !b) return;
+      positions.set([a.position.x, a.position.y, a.position.z, b.position.x, b.position.y, b.position.z], i * 6);
+      const c = new THREE.Color(0x2aa8c0);
+      colors.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6);
+    });
+    const edgeGeometry = new THREE.BufferGeometry();
+    edgeGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    edgeGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const edgeMaterial = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending });
+    scene.add(new THREE.LineSegments(edgeGeometry, edgeMaterial));
+
+    // Path highlight line (reused for tracing)
+    const pathGeometry = new THREE.BufferGeometry();
+    pathGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * 64), 3));
+    const pathLine = new THREE.Line(pathGeometry, new THREE.LineBasicMaterial({ color: 0x35e6ff, transparent: true, opacity: 0.95 }));
+    pathLine.visible = false;
+    scene.add(pathLine);
+
+    // Labels for the strongest hubs only.
+    const labels: THREE.Sprite[] = [];
+    const labelBudget = props.lowPower ? 8 : 18;
+    const hubNodes = [...layout].sort((a, b) => b.node.degree - a.node.degree).slice(0, labelBudget);
+    for (const entry of hubNodes) {
+      const sprite = makeLabelSprite(entry.node.title, categoryColor(entry.node.category, categories));
+      sprite.position.copy(entry.position).add(new THREE.Vector3(0, entry.radius + 3.4, 0));
+      sprite.visible = props.options.labels && props.nodes.length < 900;
+      scene.add(sprite);
+      labels.push(sprite);
+    }
+
+    stateRef.current = { renderer, scene, camera, mesh, edgeGeometry, pathLine, labels, layout, indexOf, disposed: false };
+
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
+    let moved = 0;
+
+    const onPointerDown = (e: PointerEvent): void => {
+      dragging = true;
+      moved = 0;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      renderer.domElement.setPointerCapture(e.pointerId);
+    };
+    const onPointerMove = (e: PointerEvent): void => {
+      if (!dragging) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      moved += Math.abs(dx) + Math.abs(dy);
+      lastX = e.clientX;
+      lastY = e.clientY;
+      cameraState.current.yaw -= dx * 0.005;
+      cameraState.current.pitch = Math.max(-1.35, Math.min(1.35, cameraState.current.pitch + dy * 0.004));
+      cameraState.current.autoRotate = false;
+    };
+    const onPointerUp = (e: PointerEvent): void => {
+      dragging = false;
+      renderer.domElement.releasePointerCapture(e.pointerId);
+      if (moved > 6) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObject(mesh, false);
+      const hit = hits[0];
+      if (hit && hit.instanceId !== undefined) {
+        const entry = layout[hit.instanceId];
+        if (entry) props.onSelect(entry.node.id, e.shiftKey);
+      }
+    };
+    const onWheel = (e: WheelEvent): void => {
+      e.preventDefault();
+      cameraState.current.distance = Math.max(90, Math.min(1400, cameraState.current.distance + e.deltaY * 0.6));
+      cameraState.current.autoRotate = false;
+    };
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
+
+    // Fit camera to the cluster bounds.
+    const bounds = new THREE.Box3();
+    layout.forEach((entry) => bounds.expandByPoint(entry.position));
+    const size = bounds.getSize(new THREE.Vector3()).length() || 200;
+    cameraState.current.distance = Math.min(1200, Math.max(160, size * 0.95));
+
+    let frames = 0;
+    let lastStat = performance.now();
+    let drawAccum = 0;
+    let running = true;
+
+    const render = (): void => {
+      if (!running || stateRef.current?.disposed) return;
+      const started = performance.now();
+      const cs = cameraState.current;
+      if (cs.autoRotate && !props.reducedMotion) cs.yaw += 0.0012;
+      const target = cs.target;
+      const cam = camera;
+      const cp = Math.cos(cs.pitch);
+      cam.position.set(
+        target.x + Math.sin(cs.yaw) * cp * cs.distance,
+        target.y + Math.sin(cs.pitch) * cs.distance,
+        target.z + Math.cos(cs.yaw) * cp * cs.distance
+      );
+      cam.lookAt(target);
+
+      if (animRef.current) {
+        const a = animRef.current;
+        const t = Math.min(1, (performance.now() - a.t0) / 700);
+        const ease = 1 - Math.pow(1 - t, 3);
+        cameraState.current.target.lerpVectors(a.from, a.to, ease);
+        cameraState.current.distance = a.fromDist + (a.toDist - a.fromDist) * ease;
+        if (t >= 1) animRef.current = null;
+      }
+
+      if (props.options.reflex && !props.reducedMotion) {
+        const pulse = 1 + Math.sin(performance.now() * 0.0016) * 0.03;
+        mesh.scale.setScalar(pulse);
+      } else {
+        mesh.scale.setScalar(1);
+      }
+      renderer.render(scene, camera);
+      drawAccum += performance.now() - started;
+
+      frames += 1;
+      const now = performance.now();
+      if (now - lastStat > 1000) {
+        const fps = Math.round((frames * 1000) / (now - lastStat));
+        props.onFrameStats?.({ fps, drawMs: +(drawAccum / frames).toFixed(2), nodes: layout.length, edges: props.edges.length });
+        frames = 0;
+        drawAccum = 0;
+        lastStat = now;
+      }
+      requestAnimationFrame(render);
+    };
+    requestAnimationFrame(render);
+
+    const onResize = (): void => {
+      const w = host.clientWidth || width;
+      const h = host.clientHeight || height;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    };
+    const observer = new ResizeObserver(onResize);
+    observer.observe(host);
+
+    stateRef.current = { renderer, scene, camera, mesh, edgeGeometry, pathLine, labels, layout, indexOf, disposed: false };
+
+    return () => {
+      running = false;
+      observer.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('wheel', onWheel);
+      mesh.geometry.dispose();
+      material.dispose();
+      edgeGeometry.dispose();
+      labels.forEach((l) => {
+        l.material.map?.dispose();
+        l.material.dispose();
+      });
+      renderer.dispose();
+      if (renderer.domElement.parentElement === host) host.removeChild(renderer.domElement);
+      if (stateRef.current) stateRef.current.disposed = true;
+      stateRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout, props.edges, props.lowPower]);
+
+  // Selection / neighbour highlighting (mutates instance colours only).
+  useEffect(() => {
+    const state = stateRef.current;
+    if (!state) return;
+    const selected = new Set(props.selectedIds);
+    const neighbours = new Set<string>();
+    for (const edge of props.edges) {
+      if (selected.has(edge.source)) neighbours.add(edge.target);
+      if (selected.has(edge.target)) neighbours.add(edge.source);
+    }
+    highlightRef.current = { selected, neighbours };
+    const base = new THREE.Color();
+    const highlight = new THREE.Color(0xbdf6ff);
+    const dim = new THREE.Color(0x1b3440);
+    state.layout.forEach((entry, i) => {
+      const isSelected = selected.has(entry.node.id);
+      const isNeighbour = neighbours.has(entry.node.id);
+      if (selected.size > 0) {
+        if (isSelected) base.copy(highlight);
+        else if (isNeighbour) base.copy(entry.color).lerp(highlight, 0.35);
+        else base.copy(props.options.focusMode ? dim : entry.color).multiplyScalar(props.options.focusMode ? 0.5 : 0.32);
+      } else {
+        base.copy(entry.color);
+      }
+      state.mesh.setColorAt(i, base);
+    });
+    if (state.mesh.instanceColor) state.mesh.instanceColor.needsUpdate = true;
+
+    // Path tracing between the two most recent selections.
+    const ids = props.selectedIds;
+    if (ids.length === 2 && ids[0] && ids[1]) {
+      const path = findPath(props.edges, ids[0], ids[1]);
+      if (path.length > 1) {
+        const points: number[] = [];
+        for (const id of path.slice(0, 64)) {
+          const entry = state.layout[state.indexOf.get(id) ?? -1];
+          if (entry) points.push(entry.position.x, entry.position.y, entry.position.z);
+        }
+        const attr = state.pathLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const arr = attr.array as Float32Array;
+        arr.fill(0);
+        arr.set(points.slice(0, arr.length));
+        attr.needsUpdate = true;
+        state.pathLine.geometry.setDrawRange(0, points.length / 3);
+        state.pathLine.visible = true;
+      } else {
+        state.pathLine.visible = false;
+      }
+    } else {
+      state.pathLine.visible = false;
+    }
+  }, [props.selectedIds, props.edges, props.options.focusMode]);
+
+  // Labels / holo toggles
+  useEffect(() => {
+    const state = stateRef.current;
+    if (!state) return;
+    const visible = props.options.labels && props.nodes.length < 900;
+    state.labels.forEach((l) => (l.visible = visible));
+  }, [props.options.labels, props.nodes.length]);
+
+  // View presets and fly-to-source.
+  useEffect(() => {
+    if (props.view === 'top') {
+      cameraState.current.pitch = 1.32;
+      cameraState.current.yaw = 0;
+      cameraState.current.autoRotate = false;
+    } else if (props.view === 'orbit') {
+      cameraState.current.pitch = 0.22;
+      cameraState.current.autoRotate = true;
+    } else if (props.view === 'fit') {
+      cameraState.current.pitch = 0.22;
+      cameraState.current.autoRotate = false;
+      const bounds = new THREE.Box3();
+      stateRef.current?.layout.forEach((entry) => bounds.expandByPoint(entry.position));
+      const size = bounds.getSize(new THREE.Vector3()).length() || 200;
+      animRef.current = {
+        from: cameraState.current.target.clone(),
+        to: new THREE.Vector3(0, 0, 0),
+        fromDist: cameraState.current.distance,
+        toDist: Math.min(1200, Math.max(160, size * 0.95)),
+        t0: performance.now()
+      };
+    }
+  }, [props.view]);
+
+  useEffect(() => {
+    if (!props.focusId) return;
+    const state = stateRef.current;
+    if (!state) return;
+    const entry = state.layout[state.indexOf.get(props.focusId) ?? -1];
+    if (!entry) return;
+    animRef.current = {
+      from: cameraState.current.target.clone(),
+      to: entry.position.clone(),
+      fromDist: cameraState.current.distance,
+      toDist: Math.max(110, Math.min(240, cameraState.current.distance * 0.55)),
+      t0: performance.now()
+    };
+    cameraState.current.autoRotate = false;
+  }, [props.focusId]);
+
+  return <div ref={hostRef} style={{ position: 'absolute', inset: 0 }} aria-label="Knowledge galaxy 3D view" role="img" />;
+}
+
+function findPath(edges: GraphEdge[], from: string, to: string): string[] {
+  const adjacency = new Map<string, string[]>();
+  for (const e of edges) {
+    adjacency.set(e.source, [...(adjacency.get(e.source) ?? []), e.target]);
+    adjacency.set(e.target, [...(adjacency.get(e.target) ?? []), e.source]);
+  }
+  const queue: string[] = [from];
+  const prev = new Map<string, string | null>([[from, null]]);
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (current === to) break;
+    for (const next of adjacency.get(current) ?? []) {
+      if (prev.has(next)) continue;
+      prev.set(next, current);
+      queue.push(next);
+    }
+  }
+  if (!prev.has(to)) return [];
+  const path: string[] = [];
+  let cursor: string | null = to;
+  while (cursor) {
+    path.unshift(cursor);
+    cursor = prev.get(cursor) ?? null;
+  }
+  return path;
+}

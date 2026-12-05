@@ -1,0 +1,113 @@
+import http from 'node:http';
+import { WebSocketServer, WebSocket } from 'ws';
+import { createApp } from './app.js';
+import { loadEnv } from './core/env.js';
+import { createServices } from './core/services.js';
+import { bus } from './core/events.js';
+import { logger } from './core/logging.js';
+import crypto from 'node:crypto';
+
+const env = loadEnv();
+const services = createServices(env);
+const app = createApp(services);
+const server = http.createServer(app);
+
+const wss = new WebSocketServer({ noServer: true });
+const clients = new Set<WebSocket>();
+
+const sha = (s: string): string => crypto.createHash('sha256').update(s).digest('hex');
+
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  if (url.pathname !== '/ws') {
+    socket.destroy();
+    return;
+  }
+  const token = url.searchParams.get('token') ?? '';
+  if (sha(token) !== sha(services.env.authToken)) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      if (new URL(origin).host !== req.headers.host) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    } catch {
+      socket.destroy();
+      return;
+    }
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    clients.add(ws);
+    ws.on('close', () => clients.delete(ws));
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(String(raw)) as { type?: string; pcmBase64?: string; muted?: boolean; text?: string };
+        if (msg.type === 'audio' && msg.pcmBase64) services.voice.sendAudio(msg.pcmBase64);
+        else if (msg.type === 'bargeIn') services.voice.bargeIn();
+        else if (msg.type === 'mute') services.voice.setMuted(Boolean(msg.muted));
+        else if (msg.type === 'voiceText' && msg.text) services.voice.sendText(msg.text);
+        else if (msg.type === 'ping') ws.send(JSON.stringify({ type: 'pong' }));
+      } catch {
+        /* ignore malformed client frames */
+      }
+    });
+    ws.send(JSON.stringify({ type: 'hello', payload: { version: services.env.appVersion, serverTime: new Date().toISOString() } }));
+    ws.send(JSON.stringify({ type: 'voice.status', payload: services.voice.status() }));
+  });
+});
+
+bus.subscribe((event) => {
+  const data = JSON.stringify(event);
+  for (const ws of clients) {
+    if (ws.readyState === WebSocket.OPEN) ws.send(data);
+  }
+});
+
+// Reminder scheduler: real timers persisted in SQLite, fired through the event bus.
+const reminderTimer = setInterval(() => {
+  const due = services.db.dueReminders(new Date().toISOString());
+  for (const r of due) {
+    services.db.markReminderFired(r.id);
+    services.db.audit({ actor: 'system', action: 'REMINDER_FIRED', target: r.id, decision: 'ALLOW', detail: r.text });
+    bus.publish({ type: 'task.event', payload: { taskId: `reminder_${r.id}`, phase: 'REMINDER', message: r.text, at: new Date().toISOString() } });
+    logger.info('reminder fired', { id: r.id });
+  }
+}, 15_000);
+
+const recovered = services.orchestrator.recoverOnStartup();
+const reconciled = services.knowledge.reconcileMissing();
+
+server.listen(env.port, env.host, () => {
+  logger.info('J.A.R.V.I.S. 5.0 backend listening', {
+    url: `http://localhost:${env.port}`,
+    platform: process.platform,
+    dataDir: env.dataDir,
+    allowedRoots: env.allowedRoots,
+    webDist: env.webDist,
+    recoveredInterruptedTasks: recovered,
+    reconciledMissingNotes: reconciled.removed
+  });
+  // The owner token is printed once at boot so the browser client can pair.
+  process.stdout.write(`\n  J.A.R.V.I.S. owner token: ${env.authToken}\n  Open the app and paste this token to pair this browser.\n\n`);
+});
+
+function shutdown(signal: string): void {
+  logger.info('shutting down', { signal });
+  clearInterval(reminderTimer);
+  void services.voice.stop();
+  server.close(() => {
+    services.db.db.pragma('wal_checkpoint(TRUNCATE)');
+    services.db.close();
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 4000);
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

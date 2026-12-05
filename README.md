@@ -1,0 +1,97 @@
+# J.A.R.V.I.S. 5.0
+
+A voice-first personal assistant with a **browser UI**, a **local Node.js backend**, **SQLite + FTS5** persistence, a **Three.js knowledge galaxy**, a durable task ledger, a central permission manager, four independent verification gates, incident learning, and a real **MCP** client.
+
+This build follows the supplied build pack (`docs/spec/`) except where the owner's later executive override is authoritative: **the runtime is browser-only — no Electron, no Tauri** (see ADR-001 in `docs/ARCHITECTURE.md`).
+
+## Honest status
+
+| Area | State |
+|---|---|
+| App boots, migrates, persists, restarts | VERIFIED (API + integration tests) |
+| Knowledge indexing / FTS / graph invariants | VERIFIED (automated suites, see docs/TEST_PLAN.md) |
+| Task orchestration, permission gate, four gates, cancellation, confirmation | VERIFIED |
+| MCP client (stdio) connect → enumerate → enable → invoke → revoke | VERIFIED against a real stdio MCP server fixture |
+| Backup / integrity / rollback / staged-update gate | VERIFIED |
+| Gemini Live voice + Charon | **IMPLEMENTED, NOT VERIFIED** — needs a Google credential and the exact Live model id |
+| NVIDIA NIM workers | **IMPLEMENTED, NOT VERIFIED** — needs a NIM key and validated model ids |
+| Windows-only desktop actions (launch app, clipboard, screenshot) | IMPLEMENTED, gated to `win32`; **HARDWARE LIMITED** on Linux |
+| Account connectors (Spotify/YouTube/calendar/mail) | **CONFIGURATION REQUIRED** — no OAuth clients supplied |
+| Browser E2E (Playwright) in this sandbox | **BLOCKED** — the sandbox lacks `libnspr4`/`libnss3` and has no root; component render tests (jsdom) pass instead |
+
+Nothing in this repository claims a capability that the tests do not support.
+
+## Requirements
+
+- Node.js **20+** (verified on 20.20.2), npm 10+
+- ~300 MB disk for `node_modules` (native `better-sqlite3` uses a prebuilt binary)
+- No GPU requirement. The galaxy degrades to a low-power mode and a list fallback.
+
+## Install, build, run
+
+```bash
+npm ci            # or npm install
+npm run build     # backend (tsc) + frontend (vite) → dist/
+npm start         # serves the API and the built UI on http://localhost:4173
+```
+
+Development (server watch + Vite dev server):
+
+```bash
+npm run dev               # backend on :4173 with tsx watch
+npm run build:web -- --watch   # optional: frontend dev build
+```
+
+The backend prints a one-time **owner token** at startup. Open the app and paste it to pair the browser (it is kept in `sessionStorage` only). The token is also written to `data/token.txt` (mode 0600).
+
+### Configuration
+
+| Variable | Purpose |
+|---|---|
+| `JARVIS_PORT` | HTTP port (default `4173`) |
+| `JARVIS_DATA_DIR` | Data directory (default `./data`) |
+| `JARVIS_ALLOWED_ROOTS` | Comma-separated filesystem roots the tool layer may touch (default `./data/workspace`) |
+| `JARVIS_AUTH_TOKEN` | Fixed owner token instead of the generated one |
+| `JARVIS_VAULT_KEY` | 32+ byte passphrase for the credential vault key |
+| `GOOGLE_GEMINI_API_KEY` | Development bootstrap for the Gemini credential (prefer the in-app vault) |
+| `NVIDIA_NIM_API_KEY` | Development bootstrap for the NIM credential |
+
+`.env.example` contains placeholder names only. Real secrets belong in the encrypted vault (`Settings → Models & Credentials`), never in files, logs or the renderer.
+
+## First five minutes
+
+1. Start the app, pair with the token.
+2. Press **LEARN** to index `data/workspace` (starter notes included) — real counts appear in the galaxy.
+3. In the dock type `good morning` → real telemetry, four gates, Workshop card.
+4. Type `remember that the release train leaves on Thursday` → memory + galaxy note.
+5. Type `find the note about model routing` → grounded answer citing the actual note.
+6. Open **Settings → Models** to add a Google/NIM credential and health-check the profiles.
+
+## Scripts
+
+| Command | What it does |
+|---|---|
+| `npm run typecheck` | strict TypeScript over server + renderer |
+| `npm test` | full suite (node + jsdom projects) |
+| `npm run build` | production build of both halves |
+| `npm run backup` | database snapshot with integrity check |
+| `npm run mcp:probe` | connect to a registered MCP server and print its tools |
+
+## Layout
+
+```
+src/server/       Express API, WebSocket hub, orchestrator, tools, providers, MCP, voice
+src/renderer/     React HUD: galaxy, rails, dock, workshop, apps, settings, memory, incidents
+src/shared/       Zod contracts shared by both halves
+tests/            API, knowledge, security, orchestrator, verification, MCP, incidents, backup, build, UI
+docs/             architecture, agents, skills, security, model setup, test plan, release checklist, audit
+data/             runtime state (SQLite, vault, workspace roots) — never committed
+```
+
+## Known limitations
+
+- No account integration is faked: connectors show `CONFIGURATION_REQUIRED` until real OAuth credentials exist.
+- Web search needs a Brave Search key; until then the tool reports `CREDENTIAL_MISSING` **before** asking for consent.
+- Windows-only capabilities are refused with `PLATFORM_UNSUPPORTED` on other platforms.
+- The galaxy renders up to 5,000 nodes with bounded labels; extremely large vaults fall back to filtered views.
+- Auto-promotion of new source code is deliberately not implemented; staged updates back up the database, run a compiler gate, and support rollback (see `docs/INCIDENT_LEARNING.md`).

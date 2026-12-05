@@ -1,0 +1,72 @@
+import type {
+  CapabilityInfo,
+  EvidenceRef,
+  GraphSnapshot,
+  GraphNode,
+  GraphEdge,
+  ModelUseSummary,
+  ProviderStatus,
+  TaskResult,
+  TaskStatus,
+  VerificationGateResult,
+  VoiceStatus,
+  McpServerInfo,
+  AgentInfo
+} from '../../shared/contracts';
+
+export interface StatusResponse {
+  version: string;
+  platform: Record<string, unknown>;
+  caps: { nodeCount: number; edgeCount: number; categories: Array<{ name: string; count: number }> };
+  providers: ProviderStatus[];
+  voice: VoiceStatus;
+  capabilities: CapabilityInfo[];
+  agents: number;
+  emergencyStop: boolean;
+  counts: { tasks: number; memories: number; incidents: number; mcpServers: number; notes: number };
+  allowedRoots: string[];
+}
+
+export interface TaskSummary {
+  id: string;
+  status: TaskStatus;
+  summary: string;
+  intent: string;
+  risk: string;
+  source: string;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface TaskDetail {
+  task: {
+    id: string;
+    status: TaskStatus;
+    requestText: string;
+    intent: string;
+    risk: string;
+    createdAt: string;
+    completedAt: string | null;
+    criteria: string[];
+  };
+  plan: { steps: Array<{ key: string; agentId: string; title: string; status: string; dependsOn: string[]; executor: string; profileId: string; modelId: string | null; error: string | null }> };
+  gates: VerificationGateResult[];
+  evidence: EvidenceRef[];
+  result: TaskResult | null;
+}
+
+export type {
+  CapabilityInfo,
+  EvidenceRef,
+  GraphSnapshot,
+  GraphNode,
+  GraphEdge,
+  ModelUseSummary,
+  ProviderStatus,
+  TaskResult,
+  TaskStatus,
+  VerificationGateResult,
+  VoiceStatus,
+  McpServerInfo,
+  AgentInfo
+};

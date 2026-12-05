@@ -1,0 +1,216 @@
+import { useEffect, useState } from 'react';
+import { api } from '../lib/api';
+import type { TaskDetail, TaskSummary } from '../lib/types';
+
+interface Props {
+  tasks: TaskSummary[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  refreshKey: number;
+  onClose: () => void;
+  onCancel: (id: string) => void;
+}
+
+export default function Workshop({ tasks, selectedId, onSelect, refreshKey, onClose, onCancel }: Props): JSX.Element {
+  const [detail, setDetail] = useState<TaskDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedId) {
+      setDetail(null);
+      return;
+    }
+    let cancelled = false;
+    api<TaskDetail>(`/api/tasks/${selectedId}`)
+      .then((d) => {
+        if (!cancelled) setDetail(d);
+      })
+      .catch((e: Error) => {
+        if (!cancelled) setError(e.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, refreshKey]);
+
+  const exportResult = (): void => {
+    if (!detail?.result) return;
+    const blob = new Blob([JSON.stringify(detail.result, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${detail.task.id}-result.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="overlay" role="dialog" aria-modal="true" aria-label="Task workshop">
+      <div className="sheet">
+        <div className="sheet-head">
+          <span className="sheet-title">Workshop · Task Workbench</span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button type="button" className="btn small" onClick={exportResult} disabled={!detail?.result}>
+              Export JSON
+            </button>
+            <button type="button" className="btn small ghost" onClick={onClose} aria-label="Close workshop">
+              ✕
+            </button>
+          </div>
+        </div>
+        <div className="sheet-body">
+          <div className="block">
+            <h4>Recent tasks</h4>
+            <div className="task-list">
+              {tasks.length === 0 && <p className="hint">No tasks yet. Issue a command from the dock.</p>}
+              {tasks.map((t) => (
+                <button key={t.id} type="button" className={`task-card ${selectedId === t.id ? 'sel' : ''}`} onClick={() => onSelect(t.id)}>
+                  <span className="t">{t.summary || t.id}</span>
+                  <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <span className={`chip ${t.status === 'COMPLETE' ? 'ok' : t.status === 'BLOCKED' || t.status === 'FAILED' ? 'bad' : 'warn'}`}>{t.status}</span>
+                    <span className="chip">{t.intent}</span>
+                    <span className="chip">{t.risk}</span>
+                    <span className="chip mono">{new Date(t.createdAt).toLocaleTimeString()}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {error && <p className="chip bad">{error}</p>}
+          {detail && (
+            <>
+              <div className="block">
+                <h4>Request</h4>
+                <p style={{ margin: '0 0 8px', fontSize: 12.5, color: 'var(--text-strong)' }}>{detail.task.requestText}</p>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+                  <span className={`chip ${detail.task.status === 'COMPLETE' ? 'ok' : ['BLOCKED', 'FAILED'].includes(detail.task.status) ? 'bad' : 'warn'}`}>{detail.task.status}</span>
+                  <span className="chip">{detail.task.intent}</span>
+                  <span className="chip">{detail.task.risk}</span>
+                  <span className="chip mono">{detail.task.id}</span>
+                </div>
+                <h4 style={{ marginTop: 10 }}>Acceptance criteria</h4>
+                <ul className="plain">
+                  {detail.task.criteria.map((c, i) => (
+                    <li key={i}>{c}</li>
+                  ))}
+                </ul>
+                {['RUNNING', 'PLANNING', 'VERIFYING', 'WAITING_FOR_PERMISSION'].includes(detail.task.status) && (
+                  <button type="button" className="btn small danger" style={{ marginTop: 8 }} onClick={() => onCancel(detail.task.id)}>
+                    Cancel task
+                  </button>
+                )}
+              </div>
+
+              <div className="block">
+                <h4>Plan &amp; agents</h4>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5 }}>
+                  <thead>
+                    <tr style={{ color: 'var(--dim)', textAlign: 'left' }}>
+                      <th style={{ fontWeight: 500, paddingBottom: 4 }}>Step</th>
+                      <th style={{ fontWeight: 500 }}>Agent</th>
+                      <th style={{ fontWeight: 500 }}>Executor</th>
+                      <th style={{ fontWeight: 500 }}>Model</th>
+                      <th style={{ fontWeight: 500 }}>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detail.plan.steps.map((s) => (
+                      <tr key={s.key} style={{ borderTop: '1px solid rgba(64,120,140,.12)' }}>
+                        <td style={{ padding: '5px 0' }}>{s.title}</td>
+                        <td className="mono">{s.agentId}</td>
+                        <td className="dim">{s.executor}</td>
+                        <td className="mono dim" style={{ wordBreak: 'break-all' }}>{s.modelId ?? s.profileId}</td>
+                        <td>
+                          <span className={`chip ${s.status === 'DONE' ? 'ok' : s.status === 'FAILED' || s.status === 'BLOCKED' ? 'bad' : 'warn'}`}>{s.status}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="block">
+                <h4>Four verification gates</h4>
+                {detail.gates.length === 0 && <p className="hint">Gates run after execution completes.</p>}
+                {detail.gates.map((g, i) => (
+                  <div className="gate" key={`${g.gate}-${i}`}>
+                    <span className={`chip ${g.status === 'PASS' ? 'ok' : g.status === 'FAIL' ? 'bad' : 'warn'}`}>{g.status}</span>
+                    <div style={{ flex: 1 }}>
+                      <div className="g-name">{g.gate.replace(/_/g, ' ')}</div>
+                      <div className="hint">{g.detail}</div>
+                      <ul className="plain" style={{ marginTop: 4 }}>
+                        {g.checks.map((c, j) => (
+                          <li key={j} style={{ color: c.pass ? 'var(--text)' : 'var(--bad)' }}>
+                            {c.pass ? '✓' : '✗'} {c.name} — <span className="dim">{c.detail}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      {g.reviewerAgentId && <div className="hint mono" style={{ fontSize: 10 }}>reviewer: {g.reviewerAgentId}</div>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {detail.result && (
+                <div className="block">
+                  <h4>Result</h4>
+                  <p style={{ margin: '0 0 8px', fontSize: 12.5 }}>{detail.result.spokenSummary}</p>
+                  {detail.result.blockers.length > 0 && (
+                    <>
+                      <h4 style={{ marginTop: 8 }}>Blockers</h4>
+                      <ul className="plain">
+                        {detail.result.blockers.map((b, i) => (
+                          <li key={i}>
+                            <span className="chip bad">{b.code}</span> {b.message}
+                            {b.requiredAction && <div className="dim">↳ {b.requiredAction}</div>}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {detail.result.actualModels.length > 0 && (
+                    <>
+                      <h4 style={{ marginTop: 8 }}>Actual models used</h4>
+                      <ul className="plain">
+                        {detail.result.actualModels.map((m, i) => (
+                          <li key={i}>
+                            <span className="mono">{m.agentId}</span> → {m.modelId} <span className="dim">({m.provider}, {m.profileId})</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {detail.result.artifacts.length > 0 && (
+                    <>
+                      <h4 style={{ marginTop: 8 }}>Artifacts</h4>
+                      <ul className="plain">
+                        {detail.result.artifacts.map((a, i) => (
+                          <li key={i}>
+                            {a.title} <span className="mono dim">{a.path ?? a.kind}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </div>
+              )}
+
+              <div className="block">
+                <h4>Evidence ({detail.evidence.length})</h4>
+                {detail.evidence.slice(0, 12).map((e) => (
+                  <details key={e.id} style={{ marginBottom: 6 }}>
+                    <summary style={{ cursor: 'pointer', fontSize: 11.5 }}>
+                      <span className="chip cyan">{e.kind}</span> {e.title}
+                    </summary>
+                    <pre className="log" style={{ marginTop: 6 }}>{JSON.stringify(e.body, null, 2).slice(0, 2000)}</pre>
+                  </details>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
