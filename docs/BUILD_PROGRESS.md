@@ -25,7 +25,7 @@ Deterministic planner (intent → criteria → DAG), bounded parallel scheduler,
 transport, evidence ledger, four gates with bounded repair, canonical `TaskResult`, startup recovery.
 
 ## Phase 5 — MCP, voice, updates, services, HTTP
-stdlib-only MCP client (stdio + streamable-http), Gemini Live adapter with barge-in and backoff,
+MCP client built on the official `@modelcontextprotocol/sdk` (stdio + streamable-http), Gemini Live adapter with barge-in and backoff,
 staged updates with compiler gate and rollback, service container, Express app with SPA fallback and
 WS hub, owner-token auth.
 
