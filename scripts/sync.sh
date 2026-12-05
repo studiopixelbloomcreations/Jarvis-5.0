@@ -19,7 +19,7 @@ cd "$(dirname "$0")/.." || exit 1
 REPO_URL_DEFAULT="https://github.com/studiopixelbloomcreations/Jarvis-5.0.git"
 REPO_SLUG="studiopixelbloomcreations/Jarvis-5.0"
 BRANCH="${JARVIS_SYNC_BRANCH:-master}"
-QUIET=0
+QUIET=0  # kept for callers; every line is logged either way
 MSG=""
 for arg in "$@"; do
   case "$arg" in
@@ -27,7 +27,7 @@ for arg in "$@"; do
     *) MSG="$arg" ;;
   esac
 done
-say() { [ "$QUIET" -eq 1 ] || printf '%s\n' "$*"; }
+say() { printf '%s\n' "$*"; }
 
 git rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git repository"; exit 1; }
 
