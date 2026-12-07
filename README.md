@@ -101,6 +101,10 @@ each credential comes from: [docs/ENV_REFERENCE.md](docs/ENV_REFERENCE.md). Only
 | `npm run verify:retrieval` | grounded-answer verification (sources cited, four gates) |
 | `npm run verify:mcp` | registry → register → connect → grant → invoke → revoke → remove |
 | `npm run verify:browser` | Chromium end-to-end test of the built UI (needs Playwright) |
+| `scripts\install-jarvis-command.ps1` | one-time install of the `jarvis` command on PATH (Windows) |
+| `jarvis` / `jarvis 5.0` | start in the background, print your token, open the browser |
+| `jarvis status|logs|stop|restart|token|open|build` | manage the running instance |
+| `bash scripts/jarvis.sh …` | the same launcher for macOS / Linux |
 | `npm run verify:brain` | real provider probe + a real orchestrated task (needs `JARVIS_NIM_API_KEY`) |
 | `npm run verify:orchestration` | full pipeline through the HTTP API against a labelled local provider stub |
 

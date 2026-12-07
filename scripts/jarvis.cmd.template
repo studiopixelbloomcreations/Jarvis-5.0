@@ -1,0 +1,7 @@
+@echo off
+rem J.A.R.V.I.S. 5.0 command shim.
+rem The installer writes an absolute repo path into this file, so it works from
+rem any directory in cmd.exe, PowerShell or Windows Terminal.
+setlocal
+powershell -NoProfile -ExecutionPolicy Bypass -File "__JARVIS_REPO__\scripts\jarvis.ps1" %*
+exit /b %ERRORLEVEL%

@@ -95,6 +95,55 @@ Open the app and paste this token to pair this browser.
 
 Open <http://localhost:4173> and paste it. Keep the terminal open — closing it stops the service.
 
+## 4b. One command from anywhere: `jarvis`
+
+Run the installer once (no administrator rights, nothing written to a system folder):
+
+```powershell
+cd "C:\Users\thenu\Jarvis 5.0.1"
+powershell -ExecutionPolicy Bypass -File .\scripts\install-jarvis-command.ps1
+```
+
+It creates `%LOCALAPPDATA%\Jarvis5\jarvis.cmd`, points it at this folder, and adds
+that folder to your **user** PATH. Open a **new** PowerShell window, then from any
+directory:
+
+| Command | What it does |
+|---|---|
+| `jarvis` | builds on first run if needed, starts the backend in the background, waits for `/api/health`, prints the owner token, opens the browser |
+| `jarvis 5.0` | exactly the same — a bare version token is ignored |
+| `jarvis status` | running or not, on which port, the configured brain model and voice model |
+| `jarvis logs` | last 60 lines of the newest server log in `data\logs\` |
+| `jarvis stop` / `jarvis restart` | stop the background process / do both |
+| `jarvis token` | print the owner token to pair a browser |
+| `jarvis open` | open the browser again |
+| `jarvis build` | rebuild `dist\` after pulling changes |
+
+**About the phrase “start jarvis 5.0”.** `start` is PowerShell's built-in alias for
+`Start-Process`, so typing `start jarvis 5.0` tells PowerShell to launch a *file*
+called `jarvis` — it will fail no matter what this project does. Use `jarvis`
+(or `jarvis 5.0`) instead; it is the same muscle memory with one fewer word. If you
+want a longer name, add this to your PowerShell profile (`notepad $PROFILE`):
+
+```powershell
+function Start-Jarvis5 { jarvis @args }
+```
+
+Then `Start-Jarvis5` (and `Start-Jarvis5 stop`) work from any window.
+
+Undo the install at any time:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-jarvis-command.ps1 -Uninstall
+```
+
+macOS / Linux has the same launcher as a shell script: `bash scripts/jarvis.sh`
+(supports `start`, `stop`, `restart`, `status`, `logs`, `open`, `token`, `build`).
+
+Background mode is the only difference: with `jarvis` the service keeps running
+after you close the window, so remember `jarvis stop`. With `npm start` it stops
+with the terminal.
+
 ## 5. First run inside the app
 
 1. Press **LEARN** to index `data\workspace` (five starter notes ship with the repo).
