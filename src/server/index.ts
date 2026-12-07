@@ -154,6 +154,25 @@ if (rawVaultKey && rawVaultKey.length < 32) {
 }
 
 const recovered = services.orchestrator.recoverOnStartup();
+
+/*
+ * Background recovery: durable rows reloaded from the database, so a retry survives a restart.
+ * The executor re-runs the task's original request and only reports success when the retried task
+ * actually reaches COMPLETE.
+ */
+services.orchestrator.attachRecovery(services.recovery);
+services.recovery.attach(async ({ taskId }) => {
+  const retried = services.orchestrator.retry(taskId);
+  if (!retried) return { ok: false, detail: `Task ${taskId} no longer exists, so it could not be retried.` };
+  const status = await services.orchestrator.awaitTerminal(retried.taskId, 180_000);
+  return {
+    ok: status === 'COMPLETE',
+    detail: status === 'COMPLETE'
+      ? `retry ${retried.taskId} completed`
+      : `retry ${retried.taskId} ended ${status}`
+  };
+});
+services.recovery.start();
 const reconciled = services.knowledge.reconcileMissing();
 
 /*

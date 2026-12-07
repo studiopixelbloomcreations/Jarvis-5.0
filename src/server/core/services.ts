@@ -15,6 +15,9 @@ import { WorkspaceWatcher } from './watcher.js';
 import { KnowledgeIntelligence } from './intelligence.js';
 import { ToolGateway } from '../tools/index.js';
 import { FailureMemory } from './failures.js';
+import { AgentRegistry } from './agentRegistry.js';
+import { SkillEngine } from './skills.js';
+import { RecoveryEngine } from './recovery.js';
 import type { Env } from './env.js';
 import { logger } from './logging.js';
 
@@ -36,6 +39,9 @@ export interface Services {
   orchestrator: Orchestrator;
   tools: ToolGateway;
   failures: FailureMemory;
+  agents: AgentRegistry;
+  skills: SkillEngine;
+  recovery: RecoveryEngine;
   watcher: WorkspaceWatcher;
   intelligence: KnowledgeIntelligence;
 }
@@ -66,6 +72,14 @@ export function createServices(env: Env): Services {
     resolveCredential: (ref: string) => vault.resolve(ref)
   });
   const failures = new FailureMemory(db);
+  const agents = new AgentRegistry(db, models, tools, failures, brain.profileId());
+  agents.bootstrap();
+  const skills = new SkillEngine(db, env, tools, failures);
+  const recovery = new RecoveryEngine(db, failures, {
+    maxAttempts: Math.max(1, env.config.orchestration.agentMaxRetries ?? 3),
+    baseDelayMs: 3000,
+    tickMs: 15_000
+  });
   const orchestrator = new Orchestrator(db, env, permissions, knowledge, memory, incidents, models, tools, brain, failures);
   // Voice is the conversation layer; it delegates real work to the orchestrator.
   voice.attachOrchestrator(orchestrator);
@@ -81,5 +95,5 @@ export function createServices(env: Env): Services {
       void intelligence.processQueue(1).catch((err) => logger.warn('queue drain failed', { error: (err as Error).message }));
     }
   });
-  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, brain, mcp, voice, updates, orchestrator, tools, watcher, intelligence, failures };
+  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, brain, mcp, voice, updates, orchestrator, tools, watcher, intelligence, failures, agents, skills, recovery };
 }

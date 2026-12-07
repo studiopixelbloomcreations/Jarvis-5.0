@@ -1,0 +1,189 @@
+{
+  "at": "2026-12-07T20:02:45.952Z",
+  "base": "http://localhost:4173/api",
+  "pass": 30,
+  "fail": 0,
+  "skip": 0,
+  "results": [
+    {
+      "id": "S01",
+      "label": "failure memory is queryable",
+      "pass": true,
+      "detail": "6 record(s), stats={\"total\":6,\"unresolved\":6,\"recurring\":1,\"byCategory\":[{\"category\":\"TOOL_ERROR\",\"count\":3},{\"category\":\"SKILL_FAILURE\",\"count\":2},{\"category\":\"AGENT_FAILURE\",\"count\":1}]}"
+    },
+    {
+      "id": "S02",
+      "label": "failures carry a root cause or explain its absence",
+      "pass": true,
+      "detail": "1 annotated"
+    },
+    {
+      "id": "S03",
+      "label": "no API key material is stored in failure records",
+      "pass": true,
+      "detail": "pattern scan over the whole payload"
+    },
+    {
+      "id": "S04",
+      "label": "recurrence is detected rather than duplicated blindly",
+      "pass": true,
+      "detail": "1 recurring, 6 unresolved"
+    },
+    {
+      "id": "S05",
+      "label": "catalogue agents are registered",
+      "pass": true,
+      "detail": "15 agent(s)"
+    },
+    {
+      "id": "S06",
+      "label": "agent state vocabulary is complete",
+      "pass": true,
+      "detail": "created,queued,running,waiting,blocked,failed,completed,cancelled"
+    },
+    {
+      "id": "S07",
+      "label": "an owner can create an agent",
+      "pass": true,
+      "detail": "agent_c3422a5e-5"
+    },
+    {
+      "id": "S08",
+      "label": "a parent agent can spawn a subagent",
+      "pass": true,
+      "detail": "agent_c2dfd9e0-c"
+    },
+    {
+      "id": "S09",
+      "label": "hierarchy is real (depth > 1 is allowed)",
+      "pass": true,
+      "detail": "201"
+    },
+    {
+      "id": "S10",
+      "label": "unknown tools are stripped, never granted",
+      "pass": true,
+      "detail": "[\"fs.write\"]"
+    },
+    {
+      "id": "S11",
+      "label": "duplicate names under the same parent are rejected",
+      "pass": true,
+      "detail": "An agent named \"Coordinator 1796673761073\" already exists under that parent."
+    },
+    {
+      "id": "S12",
+      "label": "catalogue agents are protected from edits",
+      "pass": true,
+      "detail": "Catalogue agents are defined by the role catalogue and cannot be edited; create "
+    },
+    {
+      "id": "S13",
+      "label": "a spawned agent executes real tools",
+      "pass": true,
+      "detail": "fs.write → fs.read"
+    },
+    {
+      "id": "S14",
+      "label": "execution produces evidence rows",
+      "pass": true,
+      "detail": "3 evidence id(s)"
+    },
+    {
+      "id": "S15",
+      "label": "the run is recorded as a durable task",
+      "pass": true,
+      "detail": "COMPLETE"
+    },
+    {
+      "id": "S16",
+      "label": "agent state reflects the run",
+      "pass": true,
+      "detail": "completed"
+    },
+    {
+      "id": "S17",
+      "label": "agent statistics count real tool calls",
+      "pass": true,
+      "detail": "{\"runs\":1,\"completed\":1,\"failed\":0,\"toolCalls\":2,\"lastRunAt\":\"2026-12-07T20:02:41.112Z\",\"lastError\":null}"
+    },
+    {
+      "id": "S18",
+      "label": "an agent with no tools cannot claim execution",
+      "pass": true,
+      "detail": "No tools are bound to this agent; a mutating objective cannot be completed."
+    },
+    {
+      "id": "S19",
+      "label": "a skill is built through the lifecycle",
+      "pass": true,
+      "detail": "status=VERIFIED id=skl_17280dab-2"
+    },
+    {
+      "id": "S20",
+      "label": "tests ran in a sandbox before any claim",
+      "pass": true,
+      "detail": "2 unit, 1 integration"
+    },
+    {
+      "id": "S21",
+      "label": "an unpublished skill refuses to run",
+      "pass": true,
+      "detail": "Skill \"Write marker 1796673765900\" is VERIFIED; only a PUBLISHED skill may run."
+    },
+    {
+      "id": "S22",
+      "label": "verification requires passing test evidence",
+      "pass": true,
+      "detail": "status=422 skill=VERIFIED"
+    },
+    {
+      "id": "S23",
+      "label": "a verified skill can be published",
+      "pass": true,
+      "detail": "v1"
+    },
+    {
+      "id": "S24",
+      "label": "a published skill executes for real",
+      "pass": true,
+      "detail": "fs.write:OK fs.list:OK"
+    },
+    {
+      "id": "S25",
+      "label": "shell execution is refused inside a skill",
+      "pass": true,
+      "detail": "Tool(s) not permitted inside a skill: shell.exec"
+    },
+    {
+      "id": "S26",
+      "label": "a skill naming an unknown tool fails at design time",
+      "pass": true,
+      "detail": "Unknown tool(s): does.not.exist"
+    },
+    {
+      "id": "S27",
+      "label": "recovery records are durable and queryable",
+      "pass": true,
+      "detail": "0 record(s), stats={\"total\":0,\"pending\":0,\"recovered\":0,\"escalated\":0,\"failed\":0}"
+    },
+    {
+      "id": "S28",
+      "label": "the recovery loop can be driven explicitly",
+      "pass": true,
+      "detail": "{\"processed\":0,\"recovered\":0,\"escalated\":0}"
+    },
+    {
+      "id": "S29",
+      "label": "every recovery reports an honest terminal state",
+      "pass": true,
+      "detail": "0 in flight/terminal"
+    },
+    {
+      "id": "S30",
+      "label": "transparency endpoint aggregates everything",
+      "pass": true,
+      "detail": "{\"f\":9,\"a\":20,\"s\":6,\"r\":0}"
+    }
+  ]
+}

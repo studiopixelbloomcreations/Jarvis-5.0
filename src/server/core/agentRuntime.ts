@@ -127,7 +127,15 @@ export async function executeAgent(
     };
   };
 
+  // An agent with no tools may reason, but it may not pretend to act.
+  const ACTION_INTENT = /\b(create|write|make|save|delete|remove|move|rename|run|execute|install|start|stop|download|upload|edit|modify|patch|deploy)\b/i;
   if (options.agent.allowedTools.length === 0) {
+    if (ACTION_INTENT.test(options.objective)) {
+      return failure(
+        `The objective needs an action ("${options.objective.slice(0, 120)}") but this agent has no tools, so nothing can be executed.`,
+        { blocked: true, error: 'No tools are bound to this agent; a mutating objective cannot be completed.' }
+      );
+    }
     // Nothing to call: the honest answer is a plain completion, not a pretend tool run.
     const result = await models.complete({
       profileId: options.agent.profileId,

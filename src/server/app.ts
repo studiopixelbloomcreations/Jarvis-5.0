@@ -5,6 +5,8 @@ import path from 'node:path';
 import type { Services } from './core/services.js';
 import { listCapabilities, platformFacts } from './core/capabilities.js';
 import { agentInfos } from './core/agents.js';
+import { AGENT_STATES } from './core/agentRegistry.js';
+import { SKILL_STAGES } from './core/skills.js';
 import { ROLE_CATALOGUE, roleSummary } from './core/roles.js';
 import {
   CaptureSchema,
@@ -160,6 +162,214 @@ export function createApp(services: Services): express.Express {
 
   api.get('/capabilities', (_req, res) => res.json({ capabilities: listCapabilities(), tools: services.tools.list() }));
   api.get('/agents', (_req, res) => res.json({ agents: agentInfos(), profiles: services.models.profiles() }));
+  /* ------------------- dynamic swarm, skills, failure memory ------------------- */
+  // Every one of these routes reports what actually happened: a state only changes because a real
+  // run, test or repair produced evidence. No route fabricates progress.
+
+  api.get('/swarm/agents', (req, res) => {
+    const origin = typeof req.query.origin === 'string' ? req.query.origin : undefined;
+    const flat = services.agents.list(origin ? { origin } : {});
+    res.json({ agents: flat, tree: services.agents.tree(), states: AGENT_STATES, limits: { maxDirectSubagents: 100, maxDepth: 5 } });
+  });
+
+  api.post('/swarm/agents', (req, res) => {
+    const body = req.body ?? {};
+    const result = services.agents.spawn({
+      name: String(body.name ?? ''),
+      purpose: String(body.purpose ?? ''),
+      instructions: body.instructions ? String(body.instructions) : undefined,
+      role: body.role ? String(body.role) : null,
+      tools: Array.isArray(body.tools) ? body.tools.map(String) : [],
+      skills: Array.isArray(body.skills) ? body.skills.map(String) : [],
+      parentId: body.parentId ? String(body.parentId) : null,
+      origin: body.origin === 'user' ? 'user' : 'dynamic',
+      permissionScope: body.permissionScope ? String(body.permissionScope) : undefined
+    });
+    if (!result.ok) {
+      res.status(result.blocker ? 409 : 400).json({ error: result.error, blocker: result.blocker });
+      return;
+    }
+    res.status(201).json({ agent: result.agent });
+  });
+
+  api.patch('/swarm/agents/:id', (req, res) => {
+    const body = req.body ?? {};
+    const result = services.agents.update(String(req.params.id), {
+      name: body.name ? String(body.name) : undefined,
+      purpose: body.purpose ? String(body.purpose) : undefined,
+      instructions: body.instructions ? String(body.instructions) : undefined,
+      tools: Array.isArray(body.tools) ? body.tools.map(String) : undefined,
+      skills: Array.isArray(body.skills) ? body.skills.map(String) : undefined,
+      permissionScope: body.permissionScope ? String(body.permissionScope) : undefined
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ agent: result.agent });
+  });
+
+  api.delete('/swarm/agents/:id', (req, res) => {
+    const result = services.agents.remove(String(req.params.id));
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ removed: true });
+  });
+
+  // Runs an agent directly against a durable task record, through the real tool loop.
+  api.post('/swarm/agents/:id/run', async (req, res) => {
+    const agent = services.agents.get(String(req.params.id));
+    if (!agent) {
+      res.status(404).json({ error: 'Agent not found.' });
+      return;
+    }
+    const objective = String(req.body?.objective ?? '').trim();
+    if (!objective) {
+      res.status(400).json({ error: 'An objective is required.' });
+      return;
+    }
+    const taskId = `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    services.db.createTask({
+      id: taskId,
+      requestText: `[${agent.name}] ${objective}`,
+      source: 'api',
+      intent: 'agent.direct',
+      risk: 'SAFE_REVERSIBLE',
+      criteria: [`${agent.name} completes "${objective}" with at least one real tool call`]
+    });
+    services.db.setTaskStatus(taskId, 'RUNNING');
+    const execution = await services.agents.run(agent.id, {
+      taskId,
+      objective,
+      context: req.body?.context ? String(req.body.context) : undefined,
+      maxIterations: Number(req.body?.maxIterations ?? 6)
+    });
+    services.db.setTaskStatus(taskId, execution.ok ? 'COMPLETE' : 'FAILED', {
+      result: {
+        summary: execution.ok ? `${agent.name} completed the objective with ${execution.traces.length} tool call(s).` : `${agent.name} failed: ${execution.error ?? 'unknown'}`,
+        output: { text: 'finalText' in execution ? execution.finalText : '', traces: execution.traces },
+        blockers: execution.ok ? [] : [{ code: 'AGENT_FAILED', message: execution.error ?? 'unknown', requiredAction: 'Repair the objective or the tool allowlist, then re-run.' }],
+        evidenceIds: execution.evidenceIds,
+        criteria: [],
+        modelsUsed: [],
+        agentsUsed: [{ agentId: agent.id, agentName: agent.name, profileId: agent.profileId, provider: 'NVIDIA_NIM', modelId: execution.modelUse?.modelId ?? null, latencyMs: execution.modelUse?.latencyMs ?? 0 }]
+      } as never,
+      completed: true
+    });
+    res.json({ taskId, ok: execution.ok, error: execution.error ?? null, traces: execution.traces, evidenceIds: execution.evidenceIds, finalText: 'finalText' in execution ? execution.finalText : '' });
+  });
+
+  api.get('/failures', (req, res) => {
+    const limit = Math.min(Number(req.query.limit ?? 50), 500);
+    res.json({
+      failures: services.failures.list(limit, {
+        unresolvedOnly: req.query.unresolved === '1',
+        taskId: typeof req.query.taskId === 'string' ? req.query.taskId : undefined
+      }),
+      stats: services.failures.stats()
+    });
+  });
+
+  api.post('/failures/:id/annotate', (req, res) => {
+    const body = req.body ?? {};
+    const updated = services.failures.annotate(String(req.params.id), {
+      rootCause: body.rootCause ? String(body.rootCause) : undefined,
+      repairAttempt: body.repairAttempt ? String(body.repairAttempt) : undefined,
+      repairResult: body.repairResult ? String(body.repairResult) : undefined,
+      verification: body.verification ? String(body.verification) : undefined,
+      resolved: typeof body.resolved === 'boolean' ? body.resolved : undefined
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Failure not found.' });
+      return;
+    }
+    res.json({ failure: updated });
+  });
+
+  api.get('/skills', (_req, res) => res.json({ skills: services.skills.list(), stats: services.skills.stats(), stages: SKILL_STAGES }));
+
+  api.get('/skills/:id', (req, res) => {
+    const skill = services.skills.get(String(req.params.id));
+    if (!skill) {
+      res.status(404).json({ error: 'Skill not found.' });
+      return;
+    }
+    res.json({ skill });
+  });
+
+  api.post('/skills', async (req, res) => {
+    const body = req.body ?? {};
+    const result = await services.skills.create({
+      name: String(body.name ?? ''),
+      description: String(body.description ?? ''),
+      intent: String(body.intent ?? body.description ?? ''),
+      inputs: (body.inputs ?? {}) as Record<string, 'string' | 'number' | 'boolean'>,
+      steps: Array.isArray(body.steps) ? body.steps.map((s: { tool?: unknown; input?: unknown; expectKey?: unknown }) => ({ tool: String(s.tool ?? ''), input: (s.input ?? {}) as Record<string, unknown>, expectKey: s.expectKey ? String(s.expectKey) : undefined })) : [],
+      documentation: body.documentation ? String(body.documentation) : undefined
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error, stage: result.stage, skill: result.skill ?? null });
+      return;
+    }
+    res.status(201).json({ skill: result.skill });
+  });
+
+  api.post('/skills/:id/test', async (req, res) => {
+    const result = await services.skills.runTests(String(req.params.id));
+    res.status(result.ok ? 200 : 422).json({ ...result, skill: services.skills.get(String(req.params.id)) });
+  });
+
+  api.post('/skills/:id/repair', async (req, res) => {
+    const result = await services.skills.repair(String(req.params.id));
+    res.status(result.ok ? 200 : 422).json({ ...result, skill: services.skills.get(String(req.params.id)) });
+  });
+
+  api.post('/skills/:id/verify', (req, res) => {
+    const result = services.skills.verify(String(req.params.id));
+    res.status(result.ok ? 200 : 422).json({ ...result, skill: services.skills.get(String(req.params.id)) });
+  });
+
+  api.post('/skills/:id/publish', (req, res) => {
+    const result = services.skills.publish(String(req.params.id));
+    res.status(result.ok ? 200 : 422).json({ ...result });
+  });
+
+  api.post('/skills/:id/use', async (req, res) => {
+    const result = await services.skills.use(
+      String(req.params.id),
+      (req.body?.inputs ?? {}) as Record<string, unknown>,
+      { taskId: String(req.body?.taskId ?? `task_skill_${Date.now()}`) }
+    );
+    res.status(result.ok ? 200 : 422).json(result);
+  });
+
+  api.get('/recovery', (_req, res) => res.json({ recoveries: services.recovery.list({ limit: 100 }), stats: services.recovery.stats() }));
+
+  api.post('/recovery/:id/attempt', async (req, res) => {
+    const record = await services.recovery.attempt(String(req.params.id));
+    if (!record) {
+      res.status(404).json({ error: 'Recovery not found.' });
+      return;
+    }
+    res.json({ recovery: record });
+  });
+
+  api.post('/recovery/tick', async (_req, res) => res.json(await services.recovery.tick()));
+
+  // One honest aggregate for the transparency panel.
+  api.get('/evolution', (_req, res) => {
+    res.json({
+      failures: services.failures.stats(),
+      recentFailures: services.failures.list(10),
+      agents: { total: services.agents.list().length, byOrigin: services.agents.list().reduce<Record<string, number>>((acc, a) => ({ ...acc, [a.origin]: (acc[a.origin] ?? 0) + 1 }), {}), byStatus: services.agents.list().reduce<Record<string, number>>((acc, a) => ({ ...acc, [a.status]: (acc[a.status] ?? 0) + 1 }), {}) },
+      skills: services.skills.stats(),
+      recovery: services.recovery.stats(),
+      recentRecoveries: services.recovery.list({ limit: 10 })
+    });
+  });
+
 
   /* ------------------------------- tasks ---------------------------- */
   api.post('/tasks', (req, res) => {

@@ -60,6 +60,34 @@ export class Orchestrator {
     this.verification = new VerificationService(db, knowledge);
   }
 
+  private recovery: { enqueue: (taskId: string, stepKey: string | null, failure: ReturnType<FailureMemory['record']>) => unknown } | null = null;
+
+  /** Recovery is attached after construction to keep the dependency graph acyclic. */
+  attachRecovery(recovery: { enqueue: (taskId: string, stepKey: string | null, failure: ReturnType<FailureMemory['record']>) => unknown }): void {
+    this.recovery = recovery;
+  }
+
+  /** Re-runs a task's original request as a new, linked task. Used by the recovery engine. */
+  retry(taskId: string): { taskId: string } | null {
+    const task = this.db.getTask(taskId);
+    if (!task) return null;
+    const submitted = this.submit({ text: task.requestText, source: 'api' });
+    this.db.audit({ actor: 'system', action: 'TASK_RETRIED', target: submitted.taskId, decision: 'ALLOW', detail: `retry of ${taskId}` });
+    return submitted;
+  }
+
+  /** Waits for a task to reach a terminal state, or gives up honestly. */
+  async awaitTerminal(taskId: string, timeoutMs = 120_000): Promise<string> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const task = this.db.getTask(taskId);
+      const status = task?.status ?? 'UNKNOWN';
+      if (['COMPLETE', 'PARTIAL', 'FAILED', 'CANCELLED', 'BLOCKED'].includes(status)) return status;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    return this.db.getTask(taskId)?.status ?? 'TIMEOUT';
+  }
+
   /* ---------------------------- lifecycle ---------------------------- */
 
   submit(input: SubmitInput): { taskId: string } {
@@ -1060,6 +1088,21 @@ export class Orchestrator {
       completedAt: new Date().toISOString()
     };
     this.db.setTaskStatus(taskId, status, { result, completed: true });
+    if (status !== 'COMPLETE') {
+      const failedSteps = allRuns.filter((r) => r.status !== 'DONE' && r.status !== 'SKIPPED');
+      const failure = this.failures.record({
+        taskId,
+        category: blockers.some((b) => b.code === 'GATE_FAILED') ? 'VERIFICATION' : failedSteps.length ? 'AGENT_FAILURE' : 'UNKNOWN',
+        message: blockers[0]?.message ?? `Task ended ${status}.`,
+        context: { blockers: blockers.map((b) => b.code), steps: failedSteps.map((s) => `${s.key}:${s.status}:${s.error ?? ''}`.slice(0, 200)) },
+        expected: 'COMPLETE',
+        actual: status,
+        toolOrSkill: failedSteps[0]?.key ?? null
+      });
+      this.failures.annotate(failure.id, { rootCause: blockers[0]?.message ?? 'unresolved' });
+      // Retry only what is retryable; an escalated verdict is left for the owner.
+      if (this.recovery && status !== 'CANCELLED') this.recovery.enqueue(taskId, failedSteps[0]?.key ?? null, failure);
+    }
     this.db.addMessage(`conv_${taskId}`, 'user', requestText);
     this.db.addMessage(`conv_${taskId}`, 'assistant', summary, { taskId, status });
     bus.publish({ type: 'task.updated', payload: { taskId, status } });
