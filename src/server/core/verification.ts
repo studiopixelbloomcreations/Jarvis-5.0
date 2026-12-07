@@ -11,7 +11,7 @@ export interface StepRun {
   kind: StepKind;
   agentId: string;
   title: string;
-  executor: 'local' | 'nim' | 'gemini';
+  executor: 'local' | 'nim' | 'gemini' | 'brain';
   status: StepStatus;
   input?: unknown;
   output?: unknown;

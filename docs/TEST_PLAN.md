@@ -62,3 +62,19 @@ npm i -D playwright && npx playwright install chromium
 On a machine that already has Chromium under `~/.cache/ms-playwright`, `PLAYWRIGHT_PATH` can point at
 an existing installation instead. Without a launchable browser the script exits with code 2 and says
 so — it never reports a pass it did not observe.
+
+
+## Central brain and dynamic agents (December 2026)
+
+| Area | Method | Result |
+|---|---|---|
+| Brain planning, specialist selection, coordination, review | `tests/brain.test.ts` (stub provider, production code paths) | VERIFIED — 13 tests |
+| Dynamic role creation for a novel task | `tests/brain.test.ts` → `sp:dyn_*` step + `roleOrigin: "dynamic"` evidence | VERIFIED |
+| Concurrency ceiling and no duplicate agent runs | `tests/brain.test.ts` (observed max in-flight ≤ ceiling, one call per role) | VERIFIED |
+| Provider outage, rate limit, unconfigured brain | `tests/brain.test.ts` + `scripts/verify-brain.mjs` | VERIFIED (BLOCKED/PARTIAL, never fabricated) |
+| Model substitution detection | `tests/brain.test.ts` (`INTERNAL_DEFECT` + actual id recorded) | VERIFIED |
+| Review rejection blocks completion | `tests/brain.test.ts` (`PARTIAL`, `GATE_FAILED`) | VERIFIED |
+| SSE streaming and tool calls | `tests/brain.test.ts` + `scripts/verify-brain.mjs` (real probe when a key exists) | VERIFIED (client logic); live provider CONFIGURATION_REQUIRED |
+| Full pipeline through HTTP | `scripts/e2e-orchestration.mjs` | VERIFIED — 23/23 |
+| Live model id verification and delegation contract | `tests/brain.test.ts`; `scripts/verify-brain.mjs` | VERIFIED (catalogue check); real audio CONFIGURATION_REQUIRED |
+| Real NVIDIA inference / real Live audio | requires `JARVIS_NIM_API_KEY` / `JARVIS_GEMINI_API_KEY` | NOT RUN — no keys on this machine, reported honestly |

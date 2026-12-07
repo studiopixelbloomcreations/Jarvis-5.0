@@ -10,6 +10,8 @@ import { buildPlan, classify, type Plan, type StepSpec } from './planner.js';
 import { VerificationService, type StepRun } from './verification.js';
 import type { ToolGateway, InvokeResult } from '../tools/index.js';
 import { runSpecialist, getAgent } from './agents.js';
+import { BrainUnavailableError, NemotronBrain, type BrainPlan, type SpecialistRun } from './brain.js';
+import { getRole } from './roles.js';
 import { bus } from './events.js';
 import { logger, redact } from './logging.js';
 import type {
@@ -49,7 +51,8 @@ export class Orchestrator {
     private readonly memory: MemoryService,
     private readonly incidents: IncidentService,
     private readonly models: ModelGateway,
-    private readonly tools: ToolGateway
+    private readonly tools: ToolGateway,
+    private readonly brain: NemotronBrain
   ) {
     this.verification = new VerificationService(db, knowledge);
   }
@@ -262,7 +265,9 @@ export class Orchestrator {
       let status: TaskStatus;
       if (state.cancelled) status = 'CANCELLED';
       else if (allGatesPass && !anyFailed) status = 'COMPLETE';
-      else if ([...runs.values()].some((r) => r.status === 'DONE')) status = anyFailed && blockers.some((b) => b.code === 'CREDENTIAL_MISSING' || b.code === 'PROVIDER_UNREACHABLE') ? 'PARTIAL' : anyFailed ? 'PARTIAL' : 'BLOCKED';
+      // Some work was genuinely completed but the whole task was not verified:
+      // that is PARTIAL (usable, explicitly incomplete), never COMPLETE.
+      else if ([...runs.values()].some((r) => r.status === 'DONE')) status = 'PARTIAL';
       else status = blockers.length > 0 ? 'BLOCKED' : 'FAILED';
 
       await this.finalise(taskId, requestText, plan, runs, blockers, incidentIds, modelsUsed, artifacts, status, gates);
@@ -325,6 +330,9 @@ export class Orchestrator {
     try {
       if (spec.kind === 'model_answer') {
         return await this.modelAnswer(taskId, spec, runs, blockers, modelsUsed, run);
+      }
+      if (spec.kind === 'brain_orchestrate') {
+        return await this.brainOrchestrate(taskId, spec, blockers, modelsUsed, run, state);
       }
       if (spec.kind === 'research_synthesis') {
         return await this.researchSynthesis(taskId, spec, runs, blockers, modelsUsed, run);
@@ -399,6 +407,360 @@ export class Orchestrator {
       });
       run.evidenceIds.push(stored.id);
     }
+  }
+
+  /* --------------------- central brain orchestration ------------------ */
+
+  /**
+   * Runs one request through the central brain: plan → specialist agents →
+   * independent review → final answer. Specialists are the same configured
+   * model with different role instructions, so no agent needs its own key.
+   *
+   * If the brain is unavailable the step is BLOCKED with an explicit blocker.
+   * No other provider or model is substituted, and no answer is fabricated.
+   */
+  private async brainOrchestrate(
+    taskId: string,
+    spec: StepSpec,
+    blockers: Blocker[],
+    modelsUsed: ModelUseSummary[],
+    run: StepRun,
+    state: { cancelled: boolean; paused: boolean }
+  ): Promise<StepRun> {
+    const task = this.db.getTask(taskId);
+    const request = task?.requestText ?? '';
+    const status = this.brain.status();
+
+    if (!status.configured) {
+      run.status = 'BLOCKED';
+      run.error = `Orchestration unavailable: ${status.detail}`;
+      blockers.push({
+        code: /^SET_/.test(status.mainModel) ? 'CREDENTIAL_MISSING' : 'CREDENTIAL_MISSING',
+        message: `The NVIDIA main brain is not configured, so no agent can run. ${status.detail}`,
+        requiredAction: status.requiredAction ?? 'Configure JARVIS_NIM_MAIN_MODEL and the NVIDIA credential, then restart.'
+      });
+      this.db.updateStep(`${taskId}_${spec.key}`, { status: 'BLOCKED', error: run.error, finishedAt: new Date().toISOString() });
+      const ev = this.db.addEvidence({
+        id: `evd_${taskId}_${spec.key}_blocked`,
+        taskId,
+        stepId: `${taskId}_${spec.key}`,
+        kind: 'db_readback',
+        title: 'Central brain configuration check',
+        body: { configured: false, mainModel: status.mainModel, credentialPresent: status.credentialPresent, detail: status.detail }
+      });
+      run.evidenceIds.push(ev.id);
+      return run;
+    }
+
+    // Ground the plan in the owner's own knowledge when anything matches.
+    let context = '';
+    try {
+      const hits = await this.knowledge.search(request, 5);
+      if (hits.length) {
+        context = hits.map((h, i) => `[${i + 1}] ${h.title} (note ${h.noteId})\n${h.snippet}`).join('\n\n');
+      }
+    } catch {
+      /* grounding is best effort; the brain is told when there is none */
+    }
+
+    this.emit(taskId, 'PLANNING', 'Central brain is decomposing the request.');
+    let plan: BrainPlan;
+    const started = Date.now();
+    try {
+      plan = await this.brain.plan(request, { context });
+    } catch (err) {
+      const message = err instanceof BrainUnavailableError ? err.message : redact((err as Error).message);
+      const code = err instanceof BrainUnavailableError ? err.code : 'PROVIDER_UNREACHABLE';
+      run.status = 'FAILED';
+      run.error = `Planning failed: ${message}`;
+      blockers.push({
+        code: code === 'RATE_LIMITED' ? 'RATE_LIMITED' : code === 'CREDENTIAL_MISSING' || code === 'MODEL_NOT_CONFIGURED' ? 'CREDENTIAL_MISSING' : 'PROVIDER_UNREACHABLE',
+        message: `The central brain could not plan this task: ${message}`,
+        requiredAction: err instanceof BrainUnavailableError ? err.requiredAction ?? 'Check the NVIDIA endpoint, credential and model id.' : 'Check the NVIDIA endpoint and retry.'
+      });
+      this.db.updateStep(`${taskId}_${spec.key}`, { status: 'FAILED', error: run.error, finishedAt: new Date().toISOString() });
+      const ev = this.db.addEvidence({
+        id: `evd_${taskId}_${spec.key}_plan`,
+        taskId,
+        stepId: `${taskId}_${spec.key}`,
+        kind: 'invariant_check',
+        title: 'Central brain planning failure',
+        body: { error: message, code }
+      });
+      run.evidenceIds.push(ev.id);
+      return run;
+    }
+
+    if (plan.planModelId) {
+      modelsUsed.push({
+        agentId: 'A02',
+        agentName: 'Central brain (planning)',
+        profileId: this.brain.profileId(),
+        provider: 'NVIDIA_NIM',
+        modelId: plan.planModelId,
+        latencyMs: plan.latencyMs
+      });
+    }
+
+    const planEvidence = this.db.addEvidence({
+      id: `evd_${taskId}_${spec.key}_plan`,
+      taskId,
+      stepId: `${taskId}_${spec.key}`,
+      kind: 'db_readback',
+      title: 'Central brain plan',
+      body: {
+        source: plan.source,
+        complexity: plan.complexity,
+        strategy: plan.strategy,
+        requestedModelId: plan.requestedModelId,
+        planModelId: plan.planModelId,
+        needsOrchestration: plan.needsOrchestration,
+        verificationRequired: plan.verificationRequired,
+        notes: plan.notes,
+        specialists: plan.specialists.map((sp) => ({ key: sp.key, role: sp.role, roleName: sp.roleName, roleOrigin: sp.roleOrigin, objective: sp.objective, tools: sp.tools, dependsOn: sp.dependsOn }))
+      }
+    });
+    run.evidenceIds.push(planEvidence.id);
+
+    // Record each selected specialist as a real ledger step so the UI shows the
+    // actual multi-agent plan with the model that executed each one.
+    plan.specialists.forEach((sp, idx) => {
+      const stepId = `${taskId}_sp_${sp.key}`;
+      this.db.createStep({
+        id: stepId,
+        taskId,
+        ord: 100 + idx,
+        agentId: `sp:${sp.role}`,
+        title: `${sp.roleName}: ${sp.objective.slice(0, 120)}`,
+        dependsOn: sp.dependsOn.map((d) => `${taskId}_sp_${d}`),
+        executor: 'nim',
+        profileId: this.brain.profileId()
+      });
+    });
+
+    // Execute with dependency ordering, concurrency ceiling, cancellation and timeout.
+    const results: SpecialistRun[] = [];
+    const completed = new Set<string>();
+    const failed = new Set<string>();
+    const deadline = Date.now() + this.env.config.orchestration.agentTimeoutMs;
+    let guard = 0;
+    while (completed.size + failed.size < plan.specialists.length && guard < 40) {
+      guard += 1;
+      if (state.cancelled) break;
+      if (Date.now() > deadline) {
+        for (const sp of plan.specialists) {
+          if (!completed.has(sp.key) && !failed.has(sp.key)) {
+            failed.add(sp.key);
+            results.push({
+              key: sp.key,
+              role: sp.role,
+              roleName: sp.roleName,
+              roleOrigin: sp.roleOrigin,
+              objective: sp.objective,
+              ok: false,
+              text: '',
+              error: `Agent run exceeded JARVIS_AGENT_TIMEOUT_MS (${this.env.config.orchestration.agentTimeoutMs} ms).`,
+              requestedModelId: plan.requestedModelId,
+              actualModelId: null,
+              latencyMs: 0,
+              substituted: false
+            });
+            this.db.updateStep(`${taskId}_sp_${sp.key}`, { status: 'FAILED', error: 'Agent run exceeded the orchestration deadline.', finishedAt: new Date().toISOString() });
+          }
+        }
+        break;
+      }
+      const ready = plan.specialists.filter(
+        (sp) => !completed.has(sp.key) && !failed.has(sp.key) && sp.dependsOn.every((d) => completed.has(d) || failed.has(d))
+      );
+      if (ready.length === 0) break;
+      const batch = ready.slice(0, Math.max(1, this.env.config.orchestration.agentConcurrency));
+      const batchResults = await Promise.all(
+        batch.map(async (sp) => {
+          const dependencyOutput = sp.dependsOn
+            .map((d) => results.find((r) => r.key === d))
+            .filter((r): r is SpecialistRun => Boolean(r && r.ok))
+            .map((r) => `### Output from ${r.roleName} (${r.key})\n${r.text.slice(0, 5000)}`)
+            .join('\n\n');
+          const agentContext = [context, dependencyOutput].filter(Boolean).join('\n\n') || '(no grounding material was supplied)';
+          this.db.updateStep(`${taskId}_sp_${sp.key}`, { status: 'RUNNING', startedAt: new Date().toISOString() });
+          this.emit(taskId, 'RUNNING', `${sp.roleName} is working.`);
+          const outcome = await this.brain.runSpecialist({ taskId, key: sp.key, role: sp.role, objective: sp.objective, context: agentContext, instruction: sp.instruction });
+          return outcome;
+        })
+      );
+      for (const outcome of batchResults) {
+        results.push(outcome);
+        const stepId = `${taskId}_sp_${outcome.key}`;
+        if (outcome.ok) {
+          completed.add(outcome.key);
+          this.db.updateStep(stepId, { status: 'DONE', output: { text: outcome.text }, actualModelId: outcome.actualModelId ?? undefined, finishedAt: new Date().toISOString() });
+          modelsUsed.push({
+            agentId: `sp:${outcome.role}`,
+            agentName: outcome.roleName,
+            profileId: this.brain.profileId(),
+            provider: 'NVIDIA_NIM',
+            modelId: outcome.actualModelId ?? outcome.requestedModelId,
+            latencyMs: outcome.latencyMs,
+            tokensIn: outcome.tokensIn,
+            tokensOut: outcome.tokensOut
+          });
+          const ev = this.db.addEvidence({
+            id: `evd_${taskId}_sp_${outcome.key}`,
+            taskId,
+            stepId,
+            kind: 'model_response',
+            title: `${outcome.roleName} output`,
+            body: {
+              role: outcome.role,
+              roleOrigin: outcome.roleOrigin,
+              objective: outcome.objective,
+              requestedModelId: outcome.requestedModelId,
+              actualModelId: outcome.actualModelId,
+              substituted: outcome.substituted,
+              text: outcome.text.slice(0, 6000)
+            }
+          });
+          if (outcome.substituted) {
+            blockers.push({
+              code: 'INTERNAL_DEFECT',
+              message: `The provider reported model "${outcome.actualModelId}" for a request addressed to "${outcome.requestedModelId}". The ledger records the model that actually ran.`,
+              requiredAction: 'Verify the model id in JARVIS_NIM_MAIN_MODEL — the endpoint is not honouring it.'
+            });
+          }
+          void ev;
+        } else {
+          failed.add(outcome.key);
+          this.db.updateStep(stepId, { status: 'FAILED', error: outcome.error ?? 'Agent failed.', finishedAt: new Date().toISOString() });
+          blockers.push({
+            code: 'PROVIDER_UNREACHABLE',
+            message: `${outcome.roleName} could not complete: ${outcome.error ?? 'unknown error'}`,
+            requiredAction: 'Retry the task; if it repeats, check the NVIDIA provider status and rate limits.'
+          });
+          const ev = this.db.addEvidence({
+            id: `evd_${taskId}_sp_${outcome.key}_error`,
+            taskId,
+            stepId,
+            kind: 'invariant_check',
+            title: `${outcome.roleName} failure`,
+            body: { role: outcome.role, error: outcome.error ?? 'unknown' }
+          });
+          void ev;
+        }
+      }
+      this.emit(taskId, 'RUNNING', `${completed.size}/${plan.specialists.length} specialist(s) complete.`);
+    }
+
+    // Independent review by the brain before anything is reported as complete.
+    let review: Awaited<ReturnType<NemotronBrain['review']>> | null = null;
+    if (this.env.config.orchestration.orchestratorReview) {
+      this.emit(taskId, 'VERIFYING', 'Central brain is reviewing the agents\' output.');
+      try {
+        review = await this.brain.review({ request, runs: results, plan });
+        modelsUsed.push({
+          agentId: 'A35',
+          agentName: 'Central brain (review)',
+          profileId: this.brain.profileId(),
+          provider: 'NVIDIA_NIM',
+          modelId: review.actualModelId,
+          latencyMs: review.latencyMs
+        });
+      } catch (err) {
+        const message = err instanceof BrainUnavailableError ? err.message : redact((err as Error).message);
+        blockers.push({
+          code: 'PROVIDER_UNREACHABLE',
+          message: `The review by the central brain could not run: ${message}`,
+          requiredAction: 'Retry the task. A result without review is reported as PARTIAL, never COMPLETE.'
+        });
+      }
+    }
+
+    const anyOk = results.some((r) => r.ok);
+    const allOk = results.length > 0 && results.every((r) => r.ok);
+    const finalText = review?.finalAnswer?.trim() ? review.finalAnswer : results.filter((r) => r.ok).map((r) => `**${r.roleName}**\n${r.text}`).join('\n\n');
+
+    run.output = {
+      text: finalText || 'No agent produced usable output; nothing is being reported as done.',
+      plan: {
+        source: plan.source,
+        complexity: plan.complexity,
+        strategy: plan.strategy,
+        specialists: plan.specialists.map((sp) => ({ key: sp.key, role: sp.role, roleName: sp.roleName, roleOrigin: sp.roleOrigin, objective: sp.objective, tools: sp.tools, dependsOn: sp.dependsOn })),
+        notes: plan.notes
+      },
+      agents: results.map((r) => ({
+        key: r.key,
+        role: r.role,
+        roleName: r.roleName,
+        roleOrigin: r.roleOrigin,
+        ok: r.ok,
+        error: r.error ?? null,
+        requestedModelId: r.requestedModelId,
+        actualModelId: r.actualModelId,
+        latencyMs: r.latencyMs
+      })),
+      review: review
+        ? {
+            approved: review.approved,
+            issues: review.issues,
+            unsupportedClaims: review.unsupportedClaims,
+            confidence: review.confidence,
+            actualModelId: review.actualModelId
+          }
+        : { approved: false, issues: ['The brain review is disabled (JARVIS_ORCHESTRATOR_REVIEW=false); the result is unverified.'], unsupportedClaims: [], confidence: 'LOW' }
+    };
+
+    const reviewApproved = Boolean(review?.approved);
+    if (allOk && reviewApproved) {
+      run.status = 'DONE';
+      run.summary = `${results.length} specialist agent(s) completed and the brain approved the synthesis.`;
+    } else if (anyOk) {
+      run.status = 'DONE';
+      run.summary = `${results.filter((r) => r.ok).length}/${results.length} specialist agent(s) completed; the brain did not approve the full result. Reported as partial.`;
+      if (review && !review.approved) {
+        blockers.push({
+          code: 'GATE_FAILED',
+          message: `The brain did not approve the result${review.issues.length ? `: ${review.issues.slice(0, 3).join('; ')}` : '.'}`,
+          requiredAction: 'Ask for the work again with a narrower scope, or repair the issues listed in the result.'
+        });
+      }
+    } else {
+      run.status = 'FAILED';
+      run.error = 'No specialist agent completed successfully.';
+    }
+    run.modelUse = plan.planModelId
+      ? {
+          agentId: 'A02',
+          agentName: 'Central brain',
+          profileId: this.brain.profileId(),
+          provider: 'NVIDIA_NIM',
+          modelId: plan.planModelId,
+          latencyMs: Date.now() - started
+        }
+      : undefined;
+
+    const summaryEvidence = this.db.addEvidence({
+      id: `evd_${taskId}_${spec.key}_review`,
+      taskId,
+      stepId: `${taskId}_${spec.key}`,
+      kind: 'db_readback',
+      title: 'Orchestration outcome',
+      body: {
+        planSource: plan.source,
+        agents: results.map((r) => ({ role: r.role, ok: r.ok, actualModelId: r.actualModelId })),
+        review: review ? { approved: review.approved, confidence: review.confidence, unsupportedClaims: review.unsupportedClaims, issues: review.issues } : 'disabled',
+        modelId: plan.planModelId
+      }
+    });
+    run.evidenceIds.push(summaryEvidence.id);
+    this.db.updateStep(`${taskId}_${spec.key}`, {
+      status: run.status,
+      output: run.output,
+      error: run.error ?? null,
+      actualModelId: plan.planModelId ?? undefined,
+      finishedAt: new Date().toISOString()
+    });
+    return run;
   }
 
   private async modelAnswer(

@@ -32,7 +32,8 @@ export type StepKind =
   | 'screenshot'
   | 'backup'
   | 'research_synthesis'
-  | 'model_answer';
+  | 'model_answer'
+  | 'brain_orchestrate';
 
 export interface StepSpec {
   key: string;
@@ -42,7 +43,7 @@ export interface StepSpec {
   toolId?: string;
   input?: unknown;
   dependsOn: string[];
-  executor: 'local' | 'nim' | 'gemini';
+  executor: 'local' | 'nim' | 'gemini' | 'brain';
   profileId: string;
 }
 
@@ -66,7 +67,7 @@ export interface Plan {
   risk: 'READ_ONLY' | 'SAFE_REVERSIBLE' | 'SENSITIVE' | 'HIGH_IMPACT';
   criteria: Criterion[];
   steps: StepSpec[];
-  answerKind: 'SEARCH' | 'MEMORY' | 'NOTE' | 'TELEMETRY' | 'CALC' | 'REMINDER' | 'INDEX' | 'FILE' | 'SHELL' | 'WEB' | 'LAUNCH' | 'BACKUP' | 'RESEARCH' | 'CLARIFY' | 'UNSUPPORTED';
+  answerKind: 'SEARCH' | 'MEMORY' | 'NOTE' | 'TELEMETRY' | 'CALC' | 'REMINDER' | 'INDEX' | 'FILE' | 'SHELL' | 'WEB' | 'LAUNCH' | 'BACKUP' | 'RESEARCH' | 'CLARIFY' | 'UNSUPPORTED' | 'AGENT';
   needsModel: boolean;
 }
 
@@ -77,6 +78,13 @@ const step = (s: StepSpec): StepSpec => s;
  * answered from the knowledge base instead of being routed to an action that mutates state.
  */
 const STARTS_AS_QUESTION = /^(what|why|how|when|where|which|who|whose|does|do|did|is|are|was|were|can|could|should|would|will|summari[sz]e|explain|describe|tell me|show me)\b/;
+
+/**
+ * Verbs that indicate the owner wants work produced rather than a lookup.
+ * Deliberately conservative: specialised intents (files, shell, backups, notes,
+ * web research) are matched before this rule, and questions never reach it.
+ */
+const AGENT_TASK_VERB = /\b(build|implement|refactor|debug|fix|design|migrate|optimi[sz]e|integrate|audit|review|compare|analy[sz]e|draft|compose|write|create|plan|scaffold|prototype|port|upgrade|document|automate)\b/;
 
 export function startsAsQuestion(text: string): boolean {
   return STARTS_AS_QUESTION.test(text.trim().toLowerCase());
@@ -99,6 +107,11 @@ export function classify(text: string): { intent: string; risk: Plan['risk'] } {
   if (/(list files|show files|ls )/.test(t)) return { intent: 'fs.list', risk: 'READ_ONLY' };
   if (!question && /(save|create|add)\s+(a\s+)?note/.test(t)) return { intent: 'note.create', risk: 'SAFE_REVERSIBLE' };
   if (/(stop|cancel|abort)/.test(t)) return { intent: 'task.cancel', risk: 'SAFE_REVERSIBLE' };
+  // Work requests (imperatives that ask for something to be produced) are handed
+  // to the central brain for decomposition into specialist agent roles.
+  if (!question && AGENT_TASK_VERB.test(t) && t.split(/\s+/).filter(Boolean).length >= 4) {
+    return { intent: 'agent.task', risk: 'SENSITIVE' };
+  }
   return { intent: 'knowledge.answer', risk: 'READ_ONLY' };
 }
 
@@ -112,7 +125,7 @@ function extractPath(text: string): string | null {
   return m?.[1]?.trim() ?? null;
 }
 
-export function buildPlan(text: string, opts: { contextQueries?: string[] } = {}): Plan {
+export function buildPlan(text: string, opts: { contextQueries?: string[]; viaBrain?: boolean } = {}): Plan {
   const { intent, risk } = classify(text);
   const trimmed = text.trim();
 
@@ -279,6 +292,39 @@ export function buildPlan(text: string, opts: { contextQueries?: string[] } = {}
       answerKind: 'NOTE',
       needsModel: false
     };
+  }
+
+  if (intent === 'agent.task') {
+    // The central brain owns everything below this line: it plans, creates or
+    // selects specialists, coordinates them, reviews and writes the answer. The
+    // step is recorded so the ledger shows the real orchestration.
+    if (opts.viaBrain === false) {
+      // Brain explicitly disabled: fall through to the knowledge path instead of
+      // pretending an orchestrated run happened.
+    } else {
+      return {
+        intent,
+        risk,
+        criteria: [
+          { id: 'c1', text: 'The central brain decomposed the request and recorded its plan', check: { type: 'step_ok', ref: 'brain' } },
+          { id: 'c2', text: 'Every selected specialist agent either completed or was reported as failed', check: { type: 'output_contains', ref: 'brain', value: '"agents"' } },
+          { id: 'c3', text: 'The brain approved the agents\' output before the task was reported complete', check: { type: 'output_contains', ref: 'brain', value: '"approved":true' } }
+        ],
+        steps: [
+          step({
+            key: 'brain',
+            kind: 'brain_orchestrate',
+            agentId: 'A02',
+            title: 'Central orchestration: plan, delegate, review',
+            dependsOn: [],
+            executor: 'brain',
+            profileId: 'nim.reasoning'
+          })
+        ],
+        answerKind: 'AGENT',
+        needsModel: true
+      };
+    }
   }
 
   // Default: knowledge-grounded answer. Search first, then attempt a model

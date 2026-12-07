@@ -31,7 +31,9 @@
     "verify:retrieval": "node scripts/verify-retrieval.mjs",
     "verify:mcp": "node scripts/verify-mcp.mjs",
     "verify:browser": "node scripts/e2e-browser.mjs",
-    "test-data": "python3 scripts/generate-test-data.py"
+    "test-data": "python3 scripts/generate-test-data.py",
+    "verify:brain": "node scripts/verify-brain.mjs",
+    "verify:orchestration": "node scripts/e2e-orchestration.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

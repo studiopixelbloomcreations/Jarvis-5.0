@@ -60,9 +60,20 @@ function seedProfile(patch: { modelId: string; baseUrl?: string; endpointType?: 
 }
 
 describe('MODELS — provider health, credential handling and bounded calls', () => {
-  it('reports CONFIGURATION_REQUIRED for a placeholder model id without touching the network (NIM-001)', async () => {
+  it('reports CONFIGURATION_REQUIRED when the credential is absent, without touching the network (NIM-001)', async () => {
+    // Every NIM profile now defaults to the configured main brain model, so the
+    // first missing ingredient on a fresh install is the credential.
     const profileId = 'nim.fast';
     const result = await ctx.services.models.healthCheck(profileId);
+    expect(result.health).toBe('CONFIGURATION_REQUIRED');
+    expect(result.detail).toMatch(/credential|placeholder/i);
+    expect(result.detail).not.toMatch(/nvapi-/);
+  });
+
+  it('still reports the placeholder when the profile model id is left unset (NIM-001)', async () => {
+    ctx.services.db.updateModelProfile('nim.vision', { modelId: 'SET_VALIDATED_NIM_MODEL_ID' });
+    ctx.services.vault.set('nvidia-nim-primary', 'NVIDIA NIM', 'nvapi-test-secret-value');
+    const result = await ctx.services.models.healthCheck('nim.vision');
     expect(result.health).toBe('CONFIGURATION_REQUIRED');
     expect(result.detail).toMatch(/placeholder/i);
   });

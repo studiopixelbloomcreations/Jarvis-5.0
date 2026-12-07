@@ -131,9 +131,9 @@ describe('Render — HUD components', () => {
   });
 
   it('renders the workshop with acceptance criteria and gate table', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify({
+    // Each request needs its own Response instance: the workshop now fetches both
+    // the orchestration status and the task detail.
+    const payload = JSON.stringify({
           task: { id: 't1', status: 'COMPLETE', requestText: 'remember that X', intent: 'memory.capture', risk: 'SAFE_REVERSIBLE', createdAt: new Date().toISOString(), completedAt: null, criteria: ['The fact is persisted as memory with provenance'] },
           plan: { steps: [{ key: 't1_s0', agentId: 'A50', title: 'Capture memory', status: 'DONE', dependsOn: [], executor: 'local', profileId: 'local', modelId: null, error: null }] },
           gates: [
@@ -142,10 +142,8 @@ describe('Render — HUD components', () => {
           ],
           evidence: [{ id: 'e1', taskId: 't1', kind: 'db_readback', title: 'Memory stored', body: { id: 'mem_1' }, createdAt: new Date().toISOString() }],
           result: { taskId: 't1', status: 'COMPLETE', requestSummary: 'remember that X', completedItems: ['Capture memory'], incompleteItems: [], artifacts: [], evidence: [], agents: [], actualModels: [], verification: [], blockers: [], incidentIds: [], spokenSummary: 'Stored, sir.' }
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } }
-      )
-    );
+        });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(payload, { status: 200, headers: { 'content-type': 'application/json' } }));
     render(<Workshop tasks={[{ id: 't1', status: 'COMPLETE', summary: 'remember that X', intent: 'memory.capture', risk: 'SAFE_REVERSIBLE', source: 'text', createdAt: new Date().toISOString(), completedAt: null }]} selectedId="t1" onSelect={() => undefined} refreshKey={0} onClose={() => undefined} onCancel={() => undefined} />);
     expect(await screen.findByText(/The fact is persisted as memory with provenance/)).toBeTruthy();
     expect(await screen.findByText(/G1 REQUIREMENT MATCH/i)).toBeTruthy();

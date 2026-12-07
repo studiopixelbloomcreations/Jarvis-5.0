@@ -13,11 +13,11 @@ This build follows the supplied build pack (`docs/spec/`) except where the owner
 | Task orchestration, permission gate, four gates, cancellation, confirmation | VERIFIED |
 | MCP client (stdio) connect → enumerate → enable → invoke → revoke | VERIFIED against a real stdio MCP server fixture |
 | Backup / integrity / rollback / staged-update gate | VERIFIED |
-| Gemini Live voice + Charon | **IMPLEMENTED, NOT VERIFIED** — needs a Google credential and the exact Live model id |
-| NVIDIA NIM workers | **IMPLEMENTED, NOT VERIFIED** — needs a NIM key and validated model ids |
+| Central brain (NVIDIA `nvidia/nemotron-3-ultra-550b-a55b`), dynamic specialists, coordination and review | VERIFIED against the production code paths with a stub provider (`tests/brain.test.ts`, `scripts/e2e-orchestration.mjs` 23/23). Real inference awaits a NIM key — `node scripts/verify-brain.mjs` runs it the moment one exists. |
+| Gemini Live voice (`gemini-4-live`) + Charon | **IMPLEMENTED, NOT VERIFIED** — the model id and delegation contract are tested, but no Google credential exists here, so no real audio session has run |
 | Windows-only desktop actions (launch app, clipboard, screenshot) | IMPLEMENTED, gated to `win32`; **HARDWARE LIMITED** on Linux |
 | Account connectors (Spotify/YouTube/calendar/mail) | **CONFIGURATION REQUIRED** — no OAuth clients supplied |
-| Browser E2E (Playwright) in this sandbox | **BLOCKED** — the sandbox lacks `libnspr4`/`libnss3` and has no root; component render tests (jsdom) pass instead |
+| Browser E2E (Playwright) | VERIFIED — 17/17 against the built UI (software GL, assertion-grade) |
 
 Nothing in this repository claims a capability that the tests do not support.
 
@@ -101,6 +101,12 @@ each credential comes from: [docs/ENV_REFERENCE.md](docs/ENV_REFERENCE.md). Only
 | `npm run verify:retrieval` | grounded-answer verification (sources cited, four gates) |
 | `npm run verify:mcp` | registry → register → connect → grant → invoke → revoke → remove |
 | `npm run verify:browser` | Chromium end-to-end test of the built UI (needs Playwright) |
+| `npm run verify:brain` | real provider probe + a real orchestrated task (needs `JARVIS_NIM_API_KEY`) |
+| `npm run verify:orchestration` | full pipeline through the HTTP API against a labelled local provider stub |
+
+Documentation: [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md) (brain, roles, limits, failure
+semantics), [docs/CONFIGURATION.md](docs/CONFIGURATION.md) (the two model ids you configure),
+[docs/VERIFICATION_ORCHESTRATION_2026-12.md](docs/VERIFICATION_ORCHESTRATION_2026-12.md) (evidence).
 
 ## Layout
 

@@ -112,10 +112,16 @@ export const ENV_SPECS: VarSpec[] = [
   { key: 'JARVIS_MAX_WORKERS', group: 'orchestration', type: 'int', default: '3', min: 1, max: 8, description: 'Parallel step workers. Keep low on shared/weak hardware.', consumer: 'core/orchestrator.ts', example: '3' },
   { key: 'JARVIS_GATE_REPAIR_CYCLES', group: 'orchestration', type: 'int', default: '2', min: 0, max: 5, description: 'Bounded verification repair cycles before a task is reported as failed.', consumer: 'core/orchestrator.ts', example: '2' },
   { key: 'JARVIS_CONFIRM_TIMEOUT_MS', group: 'orchestration', type: 'int', default: '300000', min: 5000, description: 'How long a task waits for the owner to answer a permission prompt.', consumer: 'core/orchestrator.ts', example: '300000' },
+  { key: 'JARVIS_AGENT_MAX_SPECIALISTS', group: 'orchestration', type: 'int', default: '4', min: 1, max: 8, description: 'Ceiling on the number of dynamic specialist agents the central brain may run for one task.', consumer: 'core/brain.ts', example: '4' },
+  { key: 'JARVIS_AGENT_CONCURRENCY', group: 'orchestration', type: 'int', default: '3', min: 1, max: 8, description: 'How many specialist agents may run in parallel inside one orchestrated task.', consumer: 'core/orchestrator.ts', example: '3' },
+  { key: 'JARVIS_AGENT_TIMEOUT_MS', group: 'orchestration', type: 'int', default: '120000', min: 5000, max: 900000, description: 'Wall-clock ceiling for one orchestrator-owned agent run before it is failed and its dependants are skipped.', consumer: 'core/orchestrator.ts', example: '120000' },
+  { key: 'JARVIS_AGENT_MAX_RETRIES', group: 'orchestration', type: 'int', default: '1', min: 0, max: 3, description: 'Retries for a transient provider failure (unreachable or rate limited) before the agent is reported failed.', consumer: 'core/brain.ts', example: '1' },
+  { key: 'JARVIS_ORCHESTRATOR_REVIEW', group: 'orchestration', type: 'bool', default: 'true', description: 'Require the central brain to review agent output before a task may be reported complete.', consumer: 'core/orchestrator.ts', example: 'true' },
 
   /* voice (Gemini Live) */
   { key: 'JARVIS_VOICE_NAME', group: 'voice', type: 'string', default: 'Charon', description: 'Prebuilt voice name. This is a voice, never a model id.', consumer: 'core/voice.ts', example: 'Charon' },
-  { key: 'JARVIS_GEMINI_LIVE_MODEL', group: 'voice', type: 'string', default: '', description: 'Exact Gemini Live model id. Empty keeps the placeholder and reports CONFIGURATION_REQUIRED.', consumer: 'core/bootstrap.ts', example: 'gemini-2.0-flash-live-001' },
+  { key: 'JARVIS_GEMINI_LIVE_MODEL', group: 'voice', type: 'string', default: 'gemini-4-live', description: 'Exact Gemini Live model id. gemini-4-live is the current Stable Live model (it replaces gemini-3.8-live); the id is verified against the API key\'s model list at session start.', consumer: 'core/bootstrap.ts', example: 'gemini-4-live' },
+  { key: 'JARVIS_VOICE_THINKING_LEVEL', group: 'voice', type: 'enum', enumValues: ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH'], default: 'MINIMAL', description: 'Live thinking level. MINIMAL/omitted is the fast conversational path; LOW-MEDIUM-HIGH add background reasoning but require non-blocking function calls.', consumer: 'core/voice.ts', example: 'MINIMAL' },
   { key: 'JARVIS_GEMINI_BASE_URL', group: 'voice', type: 'url', default: 'https://generativelanguage.googleapis.com', description: 'Gemini API base URL (metadata health check and Live session).', consumer: 'core/models.ts', example: 'https://generativelanguage.googleapis.com' },
   { key: 'JARVIS_GEMINI_API_KEY', group: 'voice', type: 'string', secret: true, default: '', description: 'Development bootstrap only. Production: store the key in the vault (id google-gemini-primary).', consumer: 'core/vault.ts', example: '<google api key>' },
   { key: 'JARVIS_VOICE_RECONNECT_ATTEMPTS', group: 'voice', type: 'int', default: '5', min: 0, max: 20, description: 'Reconnect attempts before the Live session is marked DEGRADED.', consumer: 'core/voice.ts', example: '5' },
@@ -125,11 +131,13 @@ export const ENV_SPECS: VarSpec[] = [
   { key: 'JARVIS_NIM_API_KEY', group: 'nvidia', type: 'string', secret: true, default: '', description: 'Development bootstrap only. Production: store the key in the vault (id nvidia-nim-primary).', consumer: 'core/vault.ts', example: '<nvapi-key>' },
   { key: 'JARVIS_NIM_MAX_CONCURRENCY', group: 'nvidia', type: 'int', default: '2', min: 1, max: 8, description: 'Per-profile concurrency ceiling for NIM calls.', consumer: 'core/bootstrap.ts', example: '2' },
   { key: 'JARVIS_NIM_TIMEOUT_MS', group: 'nvidia', type: 'int', default: '60000', min: 5000, description: 'Per-request timeout for NIM calls.', consumer: 'core/bootstrap.ts', example: '60000' },
-  { key: 'JARVIS_NIM_MODEL_FAST', group: 'nvidia', type: 'string', default: '', description: 'Exact NIM model id for the nim.fast profile.', consumer: 'core/bootstrap.ts', example: 'meta/llama-3.3-70b-instruct' },
-  { key: 'JARVIS_NIM_MODEL_REASONING', group: 'nvidia', type: 'string', default: '', description: 'Exact NIM model id for the nim.reasoning profile.', consumer: 'core/bootstrap.ts', example: 'meta/llama-3.3-70b-instruct' },
-  { key: 'JARVIS_NIM_MODEL_CODING', group: 'nvidia', type: 'string', default: '', description: 'Exact NIM model id for the nim.coding profile.', consumer: 'core/bootstrap.ts', example: 'qwen/qwen2.5-coder-32b-instruct' },
-  { key: 'JARVIS_NIM_MODEL_TOOLUSE', group: 'nvidia', type: 'string', default: '', description: 'Exact NIM model id for the nim.tooluse profile.', consumer: 'core/bootstrap.ts', example: 'meta/llama-3.3-70b-instruct' },
-  { key: 'JARVIS_NIM_MODEL_VISION', group: 'nvidia', type: 'string', default: '', description: 'Exact NIM model id for the nim.vision profile.', consumer: 'core/bootstrap.ts', example: 'meta/llama-3.2-90b-vision-instruct' },
+  { key: 'JARVIS_NIM_MAIN_MODEL', group: 'nvidia', type: 'string', default: 'nvidia/nemotron-3-ultra-550b-a55b', description: 'The single central brain model. Every agent role runs on this model through the one NVIDIA credential; there is no per-agent model setting.', consumer: 'core/bootstrap.ts', example: 'nvidia/nemotron-3-ultra-550b-a55b' },
+  { key: 'JARVIS_NIM_REASONING_EFFORT', group: 'nvidia', type: 'enum', enumValues: ['none', 'medium', 'high'], default: 'high', description: 'Provider reasoning effort for the main brain (planning and review use it as-is; specialist writing steps one level down).', consumer: 'core/models.ts', example: 'high' },
+  { key: 'JARVIS_NIM_MODEL_FAST', group: 'nvidia', type: 'string', default: '', description: 'Optional override for the nim.fast profile only. Empty means it uses JARVIS_NIM_MAIN_MODEL.', consumer: 'core/bootstrap.ts', example: '' },
+  { key: 'JARVIS_NIM_MODEL_REASONING', group: 'nvidia', type: 'string', default: '', description: 'Optional override for the nim.reasoning profile, which is the central brain. Empty means JARVIS_NIM_MAIN_MODEL.', consumer: 'core/bootstrap.ts', example: '' },
+  { key: 'JARVIS_NIM_MODEL_CODING', group: 'nvidia', type: 'string', default: '', description: 'Optional override for the nim.coding profile only. Empty means JARVIS_NIM_MAIN_MODEL.', consumer: 'core/bootstrap.ts', example: '' },
+  { key: 'JARVIS_NIM_MODEL_TOOLUSE', group: 'nvidia', type: 'string', default: '', description: 'Optional override for the nim.tooluse profile only. Empty means JARVIS_NIM_MAIN_MODEL.', consumer: 'core/bootstrap.ts', example: '' },
+  { key: 'JARVIS_NIM_MODEL_VISION', group: 'nvidia', type: 'string', default: '', description: 'Optional override for the nim.vision profile only. Empty means JARVIS_NIM_MAIN_MODEL.', consumer: 'core/bootstrap.ts', example: '' },
 
   /* web search */
   { key: 'JARVIS_SEARCH_PROVIDER', group: 'search', type: 'enum', enumValues: ['brave', 'none'], default: 'none', description: 'Web search provider used by research steps.', consumer: 'core/bootstrap.ts', example: 'brave' },
@@ -343,10 +351,20 @@ export interface AppConfig {
     loginMaxAttempts: number;
   };
   knowledge: { indexMaxFiles: number; indexMaxFileBytes: number };
-  orchestration: { maxWorkers: number; repairCycles: number; confirmTimeoutMs: number };
+  orchestration: {
+    maxWorkers: number;
+    repairCycles: number;
+    confirmTimeoutMs: number;
+    agentMaxSpecialists: number;
+    agentConcurrency: number;
+    agentTimeoutMs: number;
+    agentMaxRetries: number;
+    orchestratorReview: boolean;
+  };
   voice: {
     name: string;
     liveModel: string;
+    thinkingLevel: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
     baseUrl: string;
     apiKey: string;
     apiKeyOrigin: 'environment' | 'vault' | 'absent';
@@ -358,6 +376,8 @@ export interface AppConfig {
     apiKeyOrigin: 'environment' | 'vault' | 'absent';
     maxConcurrency: number;
     timeoutMs: number;
+    mainModel: string;
+    reasoningEffort: 'none' | 'medium' | 'high' | '';
     models: { fast: string; reasoning: string; coding: string; tooluse: string; vision: string };
   };
   search: { provider: 'brave' | 'none'; apiKey: string; apiKeyOrigin: 'environment' | 'vault' | 'absent'; fetchTimeoutMs: number; fetchMaxBytes: number };
@@ -411,11 +431,17 @@ export function buildConfig(options: { skipFile?: boolean } = {}): AppConfig {
     orchestration: {
       maxWorkers: Number(values.JARVIS_MAX_WORKERS || 3),
       repairCycles: Number(values.JARVIS_GATE_REPAIR_CYCLES ?? 2),
-      confirmTimeoutMs: Number(values.JARVIS_CONFIRM_TIMEOUT_MS || 300000)
+      confirmTimeoutMs: Number(values.JARVIS_CONFIRM_TIMEOUT_MS || 300000),
+      agentMaxSpecialists: Number(values.JARVIS_AGENT_MAX_SPECIALISTS || 4),
+      agentConcurrency: Number(values.JARVIS_AGENT_CONCURRENCY || 3),
+      agentTimeoutMs: Number(values.JARVIS_AGENT_TIMEOUT_MS || 120000),
+      agentMaxRetries: Number(values.JARVIS_AGENT_MAX_RETRIES ?? 1),
+      orchestratorReview: (values.JARVIS_ORCHESTRATOR_REVIEW ?? 'true').toLowerCase() !== 'false'
     },
     voice: {
       name: values.JARVIS_VOICE_NAME || 'Charon',
-      liveModel: values.JARVIS_GEMINI_LIVE_MODEL || '',
+      liveModel: values.JARVIS_GEMINI_LIVE_MODEL || 'gemini-4-live',
+      thinkingLevel: (values.JARVIS_VOICE_THINKING_LEVEL || 'MINIMAL') as AppConfig['voice']['thinkingLevel'],
       baseUrl: values.JARVIS_GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com',
       apiKey: values.JARVIS_GEMINI_API_KEY || '',
       apiKeyOrigin: values.JARVIS_GEMINI_API_KEY ? 'environment' : 'absent',
@@ -427,6 +453,8 @@ export function buildConfig(options: { skipFile?: boolean } = {}): AppConfig {
       apiKeyOrigin: values.JARVIS_NIM_API_KEY ? 'environment' : 'absent',
       maxConcurrency: Number(values.JARVIS_NIM_MAX_CONCURRENCY || 2),
       timeoutMs: Number(values.JARVIS_NIM_TIMEOUT_MS || 60000),
+      mainModel: values.JARVIS_NIM_MAIN_MODEL || 'nvidia/nemotron-3-ultra-550b-a55b',
+      reasoningEffort: (values.JARVIS_NIM_REASONING_EFFORT || 'high') as 'none' | 'medium' | 'high' | '',
       models: {
         fast: values.JARVIS_NIM_MODEL_FAST || '',
         reasoning: values.JARVIS_NIM_MODEL_REASONING || '',

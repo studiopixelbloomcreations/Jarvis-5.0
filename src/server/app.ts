@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { Services } from './core/services.js';
 import { listCapabilities, platformFacts } from './core/capabilities.js';
 import { agentInfos } from './core/agents.js';
+import { ROLE_CATALOGUE, roleSummary } from './core/roles.js';
 import {
   CaptureSchema,
   ConfirmDecisionSchema,
@@ -140,6 +141,7 @@ export function createApp(services: Services): express.Express {
       platform: platformFacts(),
       caps: { nodeCount: totals.notes, edgeCount: totals.edges, categories: totals.categories },
       providers: services.models.status(),
+      brain: services.brain.status(),
       voice: services.voice.status(),
       capabilities: listCapabilities(),
       agents: agentInfos().length,
@@ -392,6 +394,67 @@ export function createApp(services: Services): express.Express {
   api.delete('/memory/:id', (req, res) => res.json({ ok: services.memory.remove(String(req.params.id)) }));
 
   /* ------------------------------ models ---------------------------- */
+  /* --------------------------- orchestration ------------------------- */
+  api.get('/orchestration', (_req, res) => {
+    const brain = services.brain.status();
+    const mainModel = brain.mainModel;
+    res.json({
+      brain,
+      roles: roleSummary(),
+      // Every specialist role resolves to the same configured brain model. This
+      // is the routing table, stated explicitly so it can be audited.
+      routing: [
+        {
+          role: 'central-brain',
+          resolve: 'nim.reasoning',
+          modelId: mainModel,
+          note: 'Planning, review and final synthesis.'
+        },
+        {
+          role: 'all-specialists',
+          resolve: 'nim.reasoning',
+          modelId: mainModel,
+          note: 'Specialist roles differ by instruction, context and tool permissions only.'
+        },
+        {
+          role: 'voice',
+          resolve: 'gemini.live',
+          modelId: services.voice.config().liveModelId,
+          note: 'Conversation layer; delegates structured work to the brain.'
+        }
+      ],
+      voice: services.voice.status(),
+      delegatedTasks: services.voice.delegatedTasks(),
+      settings: {
+        maxSpecialists: services.env.config.orchestration.agentMaxSpecialists,
+        agentConcurrency: services.env.config.orchestration.agentConcurrency,
+        agentTimeoutMs: services.env.config.orchestration.agentTimeoutMs,
+        agentMaxRetries: services.env.config.orchestration.agentMaxRetries,
+        orchestratorReview: services.env.config.orchestration.orchestratorReview,
+        reasoningEffort: services.env.config.nvidia.reasoningEffort,
+        thinkingLevel: services.env.config.voice.thinkingLevel
+      }
+    });
+  });
+
+  api.post('/orchestration/registry', asyncRoute(async (_req, res) => {
+    const registry = await services.brain.refreshRegistry(true);
+    res.json({ registry, brain: services.brain.status() });
+  }));
+
+  api.get('/orchestration/roles', (_req, res) =>
+    res.json({
+      roles: ROLE_CATALOGUE.map((r) => ({
+        key: r.key,
+        name: r.name,
+        remit: r.remit,
+        allowedTools: r.allowedTools,
+        verification: r.verification,
+        origin: r.origin
+      }))
+    })
+  );
+
   api.get('/models', (_req, res) => res.json({ profiles: services.models.status(), raw: services.models.profiles() }));
   api.post('/models/:profileId', (req, res) => {
     const parsed = ModelProfileUpdateSchema.safeParse({ ...req.body, profileId: String(req.params.profileId) });

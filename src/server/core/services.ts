@@ -6,6 +6,7 @@ import { KnowledgeService } from './knowledge.js';
 import { MemoryService } from './memory.js';
 import { IncidentService } from './incidents.js';
 import { ModelGateway } from './models.js';
+import { NemotronBrain } from './brain.js';
 import { McpService } from './mcp.js';
 import { VoiceService } from './voice.js';
 import { UpdateService } from './updates.js';
@@ -24,6 +25,7 @@ export interface Services {
   memory: MemoryService;
   incidents: IncidentService;
   models: ModelGateway;
+  brain: NemotronBrain;
   mcp: McpService;
   voice: VoiceService;
   updates: UpdateService;
@@ -42,8 +44,10 @@ export function createServices(env: Env): Services {
   const memory = new MemoryService(db);
   const incidents = new IncidentService(db);
   const models = new ModelGateway(db, vault);
+  // The single central brain: one model, one credential, all agent roles.
+  const brain = new NemotronBrain(db, models, env.config);
   const mcp = new McpService(db, env, permissions);
-  const voice = new VoiceService(db, vault);
+  const voice = new VoiceService(db, vault, models);
   const updates = new UpdateService(db, env);
   const tools = new ToolGateway({
     db,
@@ -54,6 +58,8 @@ export function createServices(env: Env): Services {
     incidents,
     resolveCredential: (ref: string) => vault.resolve(ref)
   });
-  const orchestrator = new Orchestrator(db, env, permissions, knowledge, memory, incidents, models, tools);
-  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, mcp, voice, updates, orchestrator, tools };
+  const orchestrator = new Orchestrator(db, env, permissions, knowledge, memory, incidents, models, tools, brain);
+  // Voice is the conversation layer; it delegates real work to the orchestrator.
+  voice.attachOrchestrator(orchestrator);
+  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, brain, mcp, voice, updates, orchestrator, tools };
 }

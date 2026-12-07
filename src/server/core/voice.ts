@@ -1,9 +1,25 @@
 import WebSocket from 'ws';
 import type { Db } from './db.js';
 import type { CredentialVault } from './vault.js';
+import type { ModelGateway } from './models.js';
+import type { Orchestrator } from './orchestrator.js';
 import type { VoiceStatus } from '../../shared/contracts.js';
 import { bus } from './events.js';
 import { logger, redact } from './logging.js';
+
+/** Live tool: the voice layer may hand structured work to the orchestrator. */
+const DELEGATE_TOOL = {
+  name: 'delegate_to_jarvis',
+  description:
+    'Hand a multi-step request to the J.A.R.V.I.S. orchestrator and its NVIDIA brain. Use for any task that needs research, code, analysis, files, tools or several steps. Speak a short acknowledgement first; the verified result is sent back to you as text when the run settles.',
+  parameters: {
+    type: 'object',
+    properties: {
+      instruction: { type: 'string', description: 'The complete request in the owner\'s own words.' }
+    },
+    required: ['instruction']
+  }
+};
 
 interface LiveServerMessage {
   setupComplete?: Record<string, never>;
@@ -40,10 +56,36 @@ export class VoiceService {
   private suppressModelAudio = false;
   private heartbeat: NodeJS.Timeout | null = null;
 
+  /** Set once the orchestrator exists (services.ts wires it immediately). */
+  private orchestrator: Orchestrator | null = null;
+  /** Tasks delegated to the orchestrator during this session, for spoken status. */
+  private readonly delegated = new Map<string, { instruction: string; startedAt: number }>();
+  private modelCheck: { ok: boolean; detail: string; at: number } | null = null;
+
   constructor(
     private readonly db: Db,
-    private readonly vault: CredentialVault
-  ) {}
+    private readonly vault: CredentialVault,
+    private readonly models?: ModelGateway
+  ) {
+    bus.subscribe((event) => {
+      if (event.type !== 'task.event') return;
+      const payload = event.payload as { taskId?: string; phase?: string; message?: string };
+      if (!payload.taskId || !this.delegated.has(payload.taskId)) return;
+      // Spoken progress: only phases the owner needs to hear.
+      if (payload.phase && ['PLANNING', 'RUNNING', 'VERIFYING'].includes(payload.phase) && payload.message) {
+        this.sendText(`Orchestrator status for ${payload.taskId}: ${payload.message}`);
+      }
+    });
+  }
+
+  /** Wires the orchestrator (the voice layer is created before it). */
+  attachOrchestrator(orchestrator: Orchestrator): void {
+    this.orchestrator = orchestrator;
+  }
+
+  delegatedTasks(): Array<{ taskId: string; instruction: string; startedAt: string }> {
+    return [...this.delegated.entries()].map(([taskId, v]) => ({ taskId, instruction: v.instruction, startedAt: new Date(v.startedAt).toISOString() }));
+  }
 
   /** Separate configuration: liveModelId and voiceName are distinct settings. */
   private maxReconnects(): number {
@@ -85,12 +127,48 @@ export class VoiceService {
     bus.publish({ type: 'voice.status', payload: this.status() });
   }
 
+  /**
+   * Confirms the configured Live model id is actually offered to this API key
+   * before a socket is opened. A mismatch is reported, never worked around by
+   * quietly picking a different model.
+   */
+  async verifyLiveModel(): Promise<{ ok: boolean; detail: string }> {
+    if (this.modelCheck && Date.now() - this.modelCheck.at < 10 * 60_000) return { ok: this.modelCheck.ok, detail: this.modelCheck.detail };
+    const cfg = this.config();
+    if (!this.models || !cfg.credentialPresent) {
+      const detail = 'Live model verification skipped: no provider client or credential.';
+      this.modelCheck = { ok: true, detail, at: Date.now() };
+      return { ok: true, detail };
+    }
+    const list = await this.models.listModels(LIVE_MODEL_PROFILE);
+    const wanted = cfg.liveModelId.replace(/^models\//, '');
+    if (!list.ok) {
+      // Catalogue unreadable is not proof of absence: proceed but say so.
+      this.modelCheck = { ok: true, detail: `Live model catalogue could not be read (${list.detail}); connecting with the configured id "${wanted}" anyway.`, at: Date.now() };
+      return { ok: true, detail: this.modelCheck.detail };
+    }
+    const listed = list.ids.some((id) => id.replace(/^models\//, '') === wanted || id.startsWith(`${wanted}-`));
+    const detail = listed
+      ? `"${wanted}" is available to this key (${list.ids.length} models listed).`
+      : `"${wanted}" is not offered to this key (${list.ids.length} models listed). Update JARVIS_GEMINI_LIVE_MODEL to a Live model id this key can use; no substitute model is selected automatically.`;
+    this.modelCheck = { ok: listed, detail, at: Date.now() };
+    if (!listed) this.lastError = detail;
+    return { ok: listed, detail };
+  }
+
   async start(): Promise<{ ok: boolean; detail: string }> {
     const cfg = this.config();
     if (!cfg.valid) {
       this.state = 'UNCONFIGURED';
       this.publishState();
       return { ok: false, detail: cfg.detail };
+    }
+    const check = await this.verifyLiveModel();
+    if (!check.ok) {
+      this.state = 'UNCONFIGURED';
+      this.lastError = check.detail;
+      this.publishState();
+      return { ok: false, detail: check.detail };
     }
     await this.openSocket();
     return { ok: this.state === 'LISTENING' || this.state === 'CONNECTING', detail: this.lastError ?? 'Connecting.' };
@@ -115,7 +193,8 @@ export class VoiceService {
 
       socket.on('open', () => {
         this.attempts = 0;
-        const agent = this.db.getSetting('agent.systemPrompt') ?? 'You are J.A.R.V.I.S. 5.0: concise, capable, politely British, lightly dry. Speak only verified task status supplied by the orchestrator. Never claim work the ledger has not verified.';
+        const agent = this.db.getSetting('agent.systemPrompt') ?? 'You are J.A.R.V.I.S. 5.0: concise, capable, politely British, lightly dry. You are the conversation layer only: for anything needing research, code, files, tools or multiple steps, call delegate_to_jarvis and speak only the verified status the orchestrator returns. Never claim work the ledger has not verified.';
+        const thinkingLevel = (this.db.getSetting('voice.thinkingLevel') ?? 'MINIMAL').toUpperCase();
         socket.send(
           JSON.stringify({
             setup: {
@@ -126,7 +205,12 @@ export class VoiceService {
               },
               systemInstruction: { parts: [{ text: agent }] },
               inputAudioTranscription: {},
-              outputAudioTranscription: {}
+              outputAudioTranscription: {},
+              // AUTO keeps the fast conversational path unless the owner asks for
+              // deeper reasoning, in which case NON_BLOCKING is required by the API.
+              toolConfig: { functionCallingConfig: { mode: thinkingLevel === 'MINIMAL' ? 'AUTO' : 'NON_BLOCKING' } },
+              tools: [{ functionDeclarations: [DELEGATE_TOOL] }],
+              ...(thinkingLevel !== 'MINIMAL' ? { thinkingConfig: { thinkingLevel } } : {})
             }
           })
         );
@@ -182,22 +266,36 @@ export class VoiceService {
       return;
     }
     if (msg.toolCall) {
-      // Live is deliberately not given tool authority: tools run through the
-      // orchestrator and permission manager only.
+      // Live has no tool authority of its own. The single tool it may call hands
+      // the request to the orchestrator, which owns planning, permissions and
+      // execution; anything else is refused explicitly.
       const calls = msg.toolCall.functionCalls ?? [];
-      if (this.socket) {
-        this.socket.send(
-          JSON.stringify({
-            toolResponse: {
-              functionResponses: calls.map((c) => ({
-                id: c.id,
-                name: c.name,
-                response: { error: 'Direct tool calls from the live session are not permitted. Route the work through the local orchestrator.' }
-              }))
-            }
-          })
-        );
-      }
+      const responses = calls.map((c) => {
+        if (c.name !== DELEGATE_TOOL.name) {
+          return {
+            id: c.id,
+            name: c.name,
+            response: { error: 'That tool is not available in the live session. Only delegate_to_jarvis may be called.' }
+          };
+        }
+        const args = (c.args ?? {}) as { instruction?: string };
+        const instruction = (args.instruction ?? '').toString().trim();
+        if (!instruction) return { id: c.id, name: c.name, response: { error: 'No instruction supplied.' } };
+        if (!this.orchestrator) return { id: c.id, name: c.name, response: { error: 'The orchestrator is not available in this process; nothing was queued.' } };
+        try {
+          const { taskId } = this.orchestrator.submit({ text: instruction, source: 'voice' });
+          this.delegated.set(taskId, { instruction, startedAt: Date.now() });
+          this.watchTask(taskId);
+          return {
+            id: c.id,
+            name: c.name,
+            response: { accepted: true, taskId, note: 'Queued in the orchestrator. Do not claim completion; the verified result will be sent to you as text.' }
+          };
+        } catch (err) {
+          return { id: c.id, name: c.name, response: { error: `The orchestrator rejected the request: ${redact((err as Error).message)}` } };
+        }
+      });
+      if (this.socket) this.socket.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
       return;
     }
     const content = msg.serverContent;
@@ -225,6 +323,37 @@ export class VoiceService {
       this.state = 'LISTENING';
       this.publishState();
     }
+  }
+
+  /**
+   * Watches one delegated task and hands the verified outcome back to the Live
+   * session as text so the model speaks it. Nothing is spoken that the ledger
+   * has not settled.
+   */
+  private watchTask(taskId: string): void {
+    const started = Date.now();
+    const terminal = ['COMPLETE', 'PARTIAL', 'BLOCKED', 'FAILED', 'CANCELLED', 'INTERRUPTED'];
+    const tick = (): void => {
+      const row = this.db.getTask(taskId);
+      const status = row?.status ?? 'UNKNOWN';
+      if (!terminal.includes(status)) {
+        if (Date.now() - started > 15 * 60_000) {
+          this.delegated.delete(taskId);
+          this.sendText(`Task ${taskId} is still running after fifteen minutes. Report it as unfinished on request; do not claim completion.`);
+          return;
+        }
+        setTimeout(tick, 2000);
+        return;
+      }
+      this.delegated.delete(taskId);
+      const result = this.orchestrator?.getTaskResult(taskId) ?? null;
+      const spoken = result?.spokenSummary ?? `Task ${taskId} finished with status ${status}, but no result record was available.`;
+      const blockers = result?.blockers?.length
+        ? ` Unresolved: ${result.blockers.map((b) => b.message).slice(0, 2).join(' ')}`
+        : '';
+      this.sendText(`Verified outcome for task ${taskId} (status ${status}): ${spoken}${blockers} Relay this to the owner in your own voice and do not add anything the ledger did not verify.`);
+    };
+    setTimeout(tick, 1500);
   }
 
   sendAudio(pcmBase64: string): void {

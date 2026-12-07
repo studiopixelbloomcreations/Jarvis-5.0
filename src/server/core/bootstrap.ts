@@ -38,9 +38,17 @@ export function applyConfiguration(
   } else {
     notes.push('gemini.live model id not provided — voice stays CONFIGURATION_REQUIRED');
   }
+  set('voice.thinkingLevel', config.voice.thinkingLevel);
 
-  /* ---- NVIDIA NIM ---- */
+  /* ---- NVIDIA NIM: one brain, one credential, all roles ---- */
   set('provider.nim.baseUrl', config.nvidia.baseUrl);
+  const mainModel = config.nvidia.mainModel;
+  if (mainModel && !/^SET_/.test(mainModel)) {
+    db.setSetting('nim.mainModel', mainModel);
+    applied.push('nim.mainModel');
+  } else {
+    notes.push('JARVIS_NIM_MAIN_MODEL is empty — the central brain stays CONFIGURATION_REQUIRED');
+  }
   const modelMap: Array<[string, string]> = [
     ['nim.fast', config.nvidia.models.fast],
     ['nim.reasoning', config.nvidia.models.reasoning],
@@ -48,7 +56,10 @@ export function applyConfiguration(
     ['nim.tooluse', config.nvidia.models.tooluse],
     ['nim.vision', config.nvidia.models.vision]
   ];
-  for (const [profileId, modelId] of modelMap) {
+  for (const [profileId, override] of modelMap) {
+    // Every profile is the same brain by default; an override is opt-in and
+    // still uses the same credential, so no agent ever needs its own key.
+    const modelId = override && !/^SET_/.test(override) ? override : mainModel;
     if (!modelId || /^SET_/.test(modelId)) continue;
     db.updateModelProfile(profileId, {
       modelId,
@@ -56,8 +67,9 @@ export function applyConfiguration(
       maxConcurrency: config.nvidia.maxConcurrency,
       timeoutMs: config.nvidia.timeoutMs
     });
-    applied.push(`model:${profileId}`);
+    applied.push(`model:${profileId}${override ? ' (explicit override)' : ' (main brain)'}`);
   }
+  notes.push('specialist agents share the main brain model and the single NVIDIA credential; no per-agent key or model is required');
 
   /* ---- search provider ---- */
   if (config.search.provider !== 'none') {

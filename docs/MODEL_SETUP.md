@@ -5,8 +5,9 @@ Three environments, never to be confused:
 | Environment | Model | Where it runs |
 |---|---|---|
 | Build-time | the coding agent that authored this repository | outside the product |
-| Runtime conversation/audio | Google **Gemini Live** + voice **Charon** | hosted |
-| Runtime specialists | **NVIDIA NIM** endpoints | hosted |
+| Runtime conversation/audio | Google **Gemini Live** (`gemini-4-live`) + voice **Charon** | hosted |
+| Runtime central brain | **NVIDIA NIM** `nvidia/nemotron-3-ultra-550b-a55b` | hosted |
+| Runtime specialists | the *same* central brain, one role per agent | hosted |
 
 ## 1. Google Gemini Live (voice coordinator)
 
@@ -21,12 +22,18 @@ Protocol: `BidiGenerateContent` over WSS with `responseModalities: ['AUDIO']`, `
 
 **Not verified in this environment:** no Google credential was available, so the live path is `IMPLEMENTED, NOT VERIFIED`. Test procedure: start the app, add the key, set the model id, run the health check, hold a conversation and interrupt mid-sentence.
 
-## 2. NVIDIA NIM (specialist workers)
+## 2. NVIDIA NIM (the single central brain)
 
 1. Create a NIM API key (`nvapi-...`).
-2. Store it as credential id `nvidia-nim-primary` (or a per-agent alias).
-3. For each profile you intend to use (`nim.fast`, `nim.reasoning`, `nim.coding`, `nim.tooluse`, `nim.vision`) set the **exact** model id shown in your account's `/v1/models` list. Do not invent ids from marketing names.
-4. **Health check** each profile: `GET {baseUrl}/models` with the key.
+2. Store it as credential id `nvidia-nim-primary`, or set `JARVIS_NIM_API_KEY` once.
+3. Set **one** model id: `JARVIS_NIM_MAIN_MODEL=nvidia/nemotron-3-ultra-550b-a55b`.
+   Every specialist agent runs on it. The old per-profile `JARVIS_NIM_MODEL_*`
+   variables are optional overrides and should be left empty unless you have a
+   specific reason to make one role use a different model.
+4. Verify with `POST /api/orchestration/registry` (metadata only, not billed):
+   it lists the model ids your credential may use and says whether the configured
+   brain id is among them. It never substitutes a different model.
+5. **Health check** each profile: `GET {baseUrl}/models` with the key.
    - `HEALTHY` - id present in your account's list.
    - `DEGRADED` - endpoint reachable but the id is absent (catalogue is not access).
    - `UNAVAILABLE` - key rejected.

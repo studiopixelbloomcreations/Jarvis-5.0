@@ -91,3 +91,26 @@ with zero runtime artefacts (`data/`, `dist/`, `node_modules/` are ignored).
 * Four verification suites (knowledge, retrieval, MCP, browser) plus 107 unit/integration tests.
 * Browser verification changed from BLOCKED to VERIFIED after installing Chromium's system
   libraries; the run is documented in `docs/VALIDATION_2026-12.md`.
+
+
+## December 2026 — central NVIDIA brain, dynamic specialists, Gemini Live
+
+* The intelligence layer is now one brain: `nvidia/nemotron-3-ultra-550b-a55b`
+  through one credential. Specialist agents are that model with a role
+  instruction, a context slice and a tool permission set — no per-agent key, no
+  per-agent model screen.
+* `roles.ts` adds a 15-role catalogue plus dynamic role creation for tasks the
+  catalogue does not cover.
+* `brain.ts` adds planning (JSON plan over the role catalogue), specialist
+  execution with retries, independent review, model-catalogue verification and a
+  direct conversational path.
+* The orchestrator gained a `brain_orchestrate` step: real scheduling with
+  dependency ordering, a concurrency ceiling, a wall-clock deadline, per-agent
+  ledger rows, per-agent model attribution, and a review gate that can block
+  completion.
+* Gemini Live is the conversation layer: one tool (`delegate_to_jarvis`) routes
+  work to the orchestrator, and the verified result is spoken back. The Live model
+  id is checked against the key's catalogue before a socket opens.
+* Configuration grew from 48 to 56 variables, all documented, all defaulted.
+* Test count 107 → 121; new `scripts/verify-brain.mjs` and
+  `scripts/e2e-orchestration.mjs`; see `docs/VERIFICATION_ORCHESTRATION_2026-12.md`.

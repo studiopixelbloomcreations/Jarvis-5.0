@@ -25,13 +25,39 @@ export interface TextCallOptions {
   temperature?: number;
   json?: boolean;
   profileId: string;
+  /**
+   * Provider-level reasoning control (NVIDIA NIM `reasoning_effort`). Omitted
+   * when the configured value is empty so the provider default applies.
+   */
+  reasoningEffort?: 'none' | 'medium' | 'high' | '';
   /** Set when the failure should not be retried automatically. */
   noRetry?: boolean;
 }
 
+export interface ToolCall {
+  id: string;
+  name: string;
+  /** Raw JSON argument string exactly as the provider returned it. */
+  arguments: string;
+}
+
+export interface ToolCallResult extends TextCallResult {
+  toolCalls: ToolCall[];
+}
+
+export interface ModelListResult {
+  ok: boolean;
+  ids: string[];
+  detail: string;
+  checkedAt: string;
+}
+
 export interface TextCallResult {
   text: string;
+  /** Model id reported by the provider in the response body (never assumed). */
   modelId: string;
+  /** Model id that was requested. Differs from modelId if the provider ignored it. */
+  requestedModelId: string;
   provider: 'NVIDIA_NIM' | 'GOOGLE_GEMINI_LIVE';
   latencyMs: number;
   tokensIn?: number;
@@ -220,6 +246,7 @@ export class ModelGateway {
             messages: [{ role: 'system', content: options.system }, ...options.messages],
             max_tokens: options.maxTokens ?? 900,
             temperature: options.temperature ?? 0.3,
+            ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
             ...(options.json ? { response_format: { type: 'json_object' } } : {})
           }),
           signal: AbortSignal.timeout(profile.timeoutMs)
@@ -242,6 +269,7 @@ export class ModelGateway {
         return {
           text: json.choices?.[0]?.message?.content ?? '',
           modelId: json.model ?? profile.modelId,
+          requestedModelId: profile.modelId,
           provider: 'NVIDIA_NIM',
           latencyMs: Date.now() - started,
           tokensIn: json.usage?.prompt_tokens,
@@ -275,6 +303,7 @@ export class ModelGateway {
       return {
         text: (json.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join(''),
         modelId: json.modelVersion ?? profile.modelId,
+        requestedModelId: profile.modelId,
         provider: 'GOOGLE_GEMINI_LIVE',
         latencyMs: Date.now() - started,
         tokensIn: json.usageMetadata?.promptTokenCount,
@@ -285,6 +314,202 @@ export class ModelGateway {
       this.recordFailure(profile.profileId);
       logger.warn('model call failed', { profileId: profile.profileId, error: redact((err as Error).message) });
       throw new ProviderUnavailableError(redact((err as Error).message), 'PROVIDER_UNREACHABLE');
+    } finally {
+      limiter.release();
+    }
+  }
+
+  /* --------------------------- discovery ----------------------------- */
+
+  /**
+   * Reads the provider's model catalogue with the stored credential. This is
+   * metadata only (not billed) and is the only way the system learns which model
+   * ids the account may actually use. Never inferred, never guessed.
+   */
+  async listModels(profileId: string): Promise<ModelListResult> {
+    const checkedAt = new Date().toISOString();
+    const profile = this.profile(profileId);
+    const missing = this.credentialMissingReason(profile);
+    if (missing) return { ok: false, ids: [], detail: missing, checkedAt };
+    const key = this.vault.resolve(profile.credentialRef);
+    if (!key) return { ok: false, ids: [], detail: `Credential "${profile.credentialRef}" is not in the vault.`, checkedAt };
+    try {
+      if (profile.endpointType === 'NVIDIA_NIM') {
+        const res = await fetch(`${profile.baseUrl ?? 'https://integrate.api.nvidia.com/v1'}/models`, {
+          headers: { authorization: `Bearer ${key}` },
+          signal: AbortSignal.timeout(15000)
+        });
+        if (!res.ok) return { ok: false, ids: [], detail: `Model catalogue returned HTTP ${res.status}.`, checkedAt };
+        const json = (await res.json()) as { data?: Array<{ id: string }> };
+        const ids = (json.data ?? []).map((m) => m.id).filter(Boolean);
+        return { ok: true, ids, detail: `${ids.length} models visible to this credential.`, checkedAt };
+      }
+      const res = await fetch(`${profile.baseUrl ?? 'https://generativelanguage.googleapis.com'}/v1beta/models?key=${encodeURIComponent(key)}`, {
+        signal: AbortSignal.timeout(15000)
+      });
+      if (!res.ok) return { ok: false, ids: [], detail: `Google model catalogue returned HTTP ${res.status}.`, checkedAt };
+      const json = (await res.json()) as { models?: Array<{ name: string }> };
+      const ids = (json.models ?? []).map((m) => m.name.replace(/^models\//, '')).filter(Boolean);
+      return { ok: true, ids, detail: `${ids.length} models visible to this key.`, checkedAt };
+    } catch (err) {
+      return { ok: false, ids: [], detail: redact((err as Error).message), checkedAt };
+    }
+  }
+
+  /* ---------------------------- streaming ---------------------------- */
+
+  /** Server-sent-events streaming completion. Deltas are surfaced as they arrive. */
+  async completeStream(
+    options: TextCallOptions,
+    onDelta: (delta: string) => void
+  ): Promise<TextCallResult> {
+    const profile = this.profile(options.profileId);
+    const missing = this.credentialMissingReason(profile);
+    if (missing) throw new ProviderUnavailableError(missing, 'CREDENTIAL_MISSING', 'Add the credential and the exact model id in Settings → Models & Credentials.');
+    if (profile.endpointType !== 'NVIDIA_NIM') {
+      throw new ProviderUnavailableError('Streaming is implemented for the NVIDIA NIM endpoint only.', 'DEPENDENCY_MISSING');
+    }
+    const key = this.vault.resolve(profile.credentialRef)!;
+    const limiter = this.limiter(profile.profileId, profile.maxConcurrency);
+    await limiter.acquire();
+    const started = Date.now();
+    let text = '';
+    let modelId = profile.modelId;
+    try {
+      const res = await fetch(`${profile.baseUrl ?? 'https://integrate.api.nvidia.com/v1'}/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'text/event-stream' },
+        body: JSON.stringify({
+          model: profile.modelId,
+          stream: true,
+          messages: [{ role: 'system', content: options.system }, ...options.messages],
+          max_tokens: options.maxTokens ?? 900,
+          temperature: options.temperature ?? 0.3,
+          ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {})
+        }),
+        signal: AbortSignal.timeout(profile.timeoutMs)
+      });
+      if (!res.ok || !res.body) {
+        this.recordFailure(profile.profileId);
+        throw new ProviderUnavailableError(`NIM stream returned HTTP ${res.status}: ${redact(await res.text()).slice(0, 300)}`, res.status === 429 ? 'RATE_LIMITED' : 'PROVIDER_UNREACHABLE');
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const payload = trimmed.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          try {
+            const chunk = JSON.parse(payload) as {
+              model?: string;
+              choices?: Array<{ delta?: { content?: string } }>;
+            };
+            if (chunk.model) modelId = chunk.model;
+            const delta = chunk.choices?.[0]?.delta?.content ?? '';
+            if (delta) {
+              text += delta;
+              onDelta(delta);
+            }
+          } catch {
+            /* a malformed chunk is skipped, not invented into content */
+          }
+        }
+      }
+      this.recordSuccess(profile.profileId);
+      return { text, modelId, requestedModelId: profile.modelId, provider: 'NVIDIA_NIM', latencyMs: Date.now() - started };
+    } catch (err) {
+      if (!(err instanceof ProviderUnavailableError)) {
+        this.recordFailure(profile.profileId);
+        throw new ProviderUnavailableError(redact((err as Error).message), 'PROVIDER_UNREACHABLE');
+      }
+      throw err;
+    } finally {
+      limiter.release();
+    }
+  }
+
+  /* --------------------------- tool calling -------------------------- */
+
+  /**
+   * One completion with tool declarations. The orchestrator owns tool execution:
+   * this method only reports what the provider asked for.
+   */
+  async completeWithTools(
+    options: TextCallOptions,
+    tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>
+  ): Promise<ToolCallResult> {
+    const profile = this.profile(options.profileId);
+    const missing = this.credentialMissingReason(profile);
+    if (missing) throw new ProviderUnavailableError(missing, 'CREDENTIAL_MISSING', 'Add the credential and the exact model id in Settings → Models & Credentials.');
+    if (profile.endpointType !== 'NVIDIA_NIM') {
+      throw new ProviderUnavailableError('Tool calling is implemented for the NVIDIA NIM endpoint only.', 'DEPENDENCY_MISSING');
+    }
+    const key = this.vault.resolve(profile.credentialRef)!;
+    const limiter = this.limiter(profile.profileId, profile.maxConcurrency);
+    await limiter.acquire();
+    const started = Date.now();
+    try {
+      const res = await fetch(`${profile.baseUrl ?? 'https://integrate.api.nvidia.com/v1'}/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: profile.modelId,
+          messages: [{ role: 'system', content: options.system }, ...options.messages],
+          max_tokens: options.maxTokens ?? 900,
+          temperature: options.temperature ?? 0.2,
+          ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
+          tools: tools.map((t) => ({
+            type: 'function',
+            function: { name: t.name, description: t.description, parameters: t.parameters }
+          })),
+          tool_choice: 'auto'
+        }),
+        signal: AbortSignal.timeout(profile.timeoutMs)
+      });
+      if (!res.ok) {
+        this.recordFailure(profile.profileId);
+        throw new ProviderUnavailableError(`NIM tool call returned HTTP ${res.status}: ${redact(await res.text()).slice(0, 300)}`, res.status === 429 ? 'RATE_LIMITED' : 'PROVIDER_UNREACHABLE');
+      }
+      const json = (await res.json()) as {
+        model?: string;
+        choices?: Array<{
+          message?: {
+            content?: string;
+            tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
+          };
+        }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      this.recordSuccess(profile.profileId);
+      const message = json.choices?.[0]?.message;
+      return {
+        text: message?.content ?? '',
+        modelId: json.model ?? profile.modelId,
+        requestedModelId: profile.modelId,
+        provider: 'NVIDIA_NIM',
+        latencyMs: Date.now() - started,
+        tokensIn: json.usage?.prompt_tokens,
+        tokensOut: json.usage?.completion_tokens,
+        toolCalls: (message?.tool_calls ?? []).map((c, i) => ({
+          id: c.id ?? `call_${i}`,
+          name: c.function?.name ?? '',
+          arguments: c.function?.arguments ?? '{}'
+        }))
+      };
+    } catch (err) {
+      if (!(err instanceof ProviderUnavailableError)) {
+        this.recordFailure(profile.profileId);
+        throw new ProviderUnavailableError(redact((err as Error).message), 'PROVIDER_UNREACHABLE');
+      }
+      throw err;
     } finally {
       limiter.release();
     }

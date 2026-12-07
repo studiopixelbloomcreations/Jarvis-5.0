@@ -1,16 +1,43 @@
-# Agents — 48 specialist roles
+# Agents — one brain, dynamic specialist roles
 
-Model ids are resolved at runtime from `model_profiles`. **A role is not a model.** The right rail and the Workshop always show the *actual* model id and provider used per step.
+**A role is not a model.** Every agent runs on the single configured central
+brain (`JARVIS_NIM_MAIN_MODEL`, default `nvidia/nemotron-3-ultra-550b-a55b`)
+through the single NVIDIA credential; what differs between agents is the role
+instruction, the context slice it is given and the tools it may use.
+
+The right rail and the Workshop always show the *actual* model reported by the
+provider for each step, and the task ledger records planning, each specialist and
+the review separately.
+
+There are two layers of roles:
+
+* **Catalogue roles** (`src/server/core/roles.ts`, 15 of them): research, coding,
+  debug, code review, planning, analysis, documentation, QA, database, frontend,
+  backend, security, integration, knowledge, writing. Each has a standing
+  instruction, a tool permission set and a verification rule.
+* **Dynamic roles**: for a task the catalogue does not cover, the brain creates a
+  role at plan time (`dyn_*`). It is recorded with `roleOrigin: "dynamic"` so the
+  UI shows that the specialist was invented for that task.
+
+See `docs/ORCHESTRATION.md` for the full pipeline, lifecycle limits and failure
+semantics.
+
+## Profiles (why five still exist)
+
+The profiles below remain because tools and health checks are addressed by
+profile. By default they all resolve to the same main brain model. An explicit
+`JARVIS_NIM_MODEL_*` override is the only way to make one differ, and the startup
+log names such a profile as an explicit override.
 
 ## Profiles
 
 | Profile | Purpose | Default model id |
 |---|---|---|
-| `nim.fast` | classification, extraction, short summaries | `SET_VALIDATED_NIM_MODEL_ID` (must be replaced) |
-| `nim.reasoning` | planning, analysis, synthesis, review | `SET_VALIDATED_NIM_MODEL_ID` |
-| `nim.coding` | code reading/writing/review | `SET_VALIDATED_NIM_MODEL_ID` |
-| `nim.tooluse` | structured tool calling | `SET_VALIDATED_NIM_MODEL_ID` |
-| `nim.vision` | screenshots/images | `SET_VALIDATED_NIM_MODEL_ID` |
+| `nim.fast` | classification, extraction, short summaries | `JARVIS_NIM_MAIN_MODEL` (shared brain) |
+| `nim.reasoning` | planning, analysis, synthesis, review | `JARVIS_NIM_MAIN_MODEL` (shared brain) |
+| `nim.coding` | code reading/writing/review | `JARVIS_NIM_MAIN_MODEL` (shared brain) |
+| `nim.tooluse` | structured tool calling | `JARVIS_NIM_MAIN_MODEL` (shared brain) |
+| `nim.vision` | screenshots/images | `JARVIS_NIM_MAIN_MODEL` (shared brain) |
 | `gemini.live` | conversational coordinator + audio | `SET_VALIDATED_GEMINI_LIVE_MODEL_ID` + voice name `Charon` |
 
 Where two roles share a profile they share the same deployment — the UI says so instead of pretending there are dozens of distinct models.

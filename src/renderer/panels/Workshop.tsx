@@ -11,9 +11,30 @@ interface Props {
   onCancel: (id: string) => void;
 }
 
+interface BrainView {
+  brain: { mainModel: string; configured: boolean; detail: string; registry: { mainModelListed: boolean; detail: string } | null; roles: number };
+  routing: Array<{ role: string; modelId: string; note: string }>;
+}
+
 export default function Workshop({ tasks, selectedId, onSelect, refreshKey, onClose, onCancel }: Props): JSX.Element {
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [brain, setBrain] = useState<BrainView | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api<BrainView>('/api/orchestration')
+      .then((b) => {
+        // The strip is informational; ignore anything that is not the shape we expect.
+        if (!cancelled && b && typeof b === 'object' && (b as BrainView).brain?.mainModel) setBrain(b);
+      })
+      .catch(() => {
+        /* status strip is informational only */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -49,6 +70,16 @@ export default function Workshop({ tasks, selectedId, onSelect, refreshKey, onCl
       <div className="sheet">
         <div className="sheet-head">
           <span className="sheet-title">Workshop · Task Workbench</span>
+          {brain && (
+            <span className="hint mono" style={{ fontSize: 10.5, marginRight: 'auto', marginLeft: 12 }}>
+              brain {brain.brain.mainModel} ·{' '}
+              <span style={{ color: brain.brain.configured ? 'var(--ok, #46d39a)' : 'var(--bad)' }}>
+                {brain.brain.configured ? 'configured' : 'unconfigured'}
+              </span>{' '}
+              · {brain.brain.roles} roles · catalogue{' '}
+              {brain.brain.registry ? (brain.brain.registry.mainModelListed ? 'verified' : 'id not listed') : 'unchecked'}
+            </span>
+          )}
           <div style={{ display: 'flex', gap: 6 }}>
             <button type="button" className="btn small" onClick={exportResult} disabled={!detail?.result}>
               Export JSON
