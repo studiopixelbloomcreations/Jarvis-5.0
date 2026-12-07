@@ -73,6 +73,12 @@ export interface PlannedSpecialist {
   instruction: string;
   objective: string;
   tools: string[];
+  /**
+   * True when the *plan* bound these tools to the specialist (as opposed to them being inherited
+   * from the role catalogue). Only plan-bound tools mean the orchestrator expects real execution;
+   * an inherited list still describes the role's capability for the prompt and the UI.
+   */
+  toolsBound: boolean;
   dependsOn: string[];
 }
 
@@ -371,6 +377,7 @@ export class NemotronBrain {
           instruction: qa.instruction,
           objective: 'Independently check the other specialists\' outputs for unsupported claims, missing evidence and untested assumptions.',
           tools: qa.allowedTools,
+          toolsBound: false,
           dependsOn: specialists.filter((s) => s.roleOrigin !== 'dynamic' || s.key !== 'verify').map((s) => s.key)
         });
         notes.push('An independent QA specialist was added by the orchestrator because the plan contained no independent verifier.');
@@ -426,6 +433,7 @@ export class NemotronBrain {
         instruction: spec.instruction,
         objective,
         tools: tools.length ? tools : spec.allowedTools,
+        toolsBound: tools.length > 0,
         dependsOn: Array.isArray(raw.dependsOn) ? (raw.dependsOn as unknown[]).map((d) => slugify(String(d))) : []
       });
     }
@@ -449,6 +457,7 @@ export class NemotronBrain {
       instruction: r.instruction,
       objective: `${r.remit}: “${request.slice(0, 300)}”`,
       tools: r.allowedTools,
+      toolsBound: false,
       dependsOn: i === 0 ? [] : [],
     }));
     return {

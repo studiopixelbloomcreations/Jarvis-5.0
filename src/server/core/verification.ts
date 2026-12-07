@@ -314,12 +314,26 @@ export class VerificationService {
     const inv = this.knowledge.invariants();
     for (const c of inv.checks) checks.push({ name: `knowledge: ${c.name}`, pass: c.pass, detail: c.detail });
 
-    const auditAll = this.db.listAudit(200);
-    const audit = auditAll.filter((a) => a.action.startsWith('TOOL_'));
+    /*
+     * Tool audit coverage is judged per task, not globally: evidence of a tool run for THIS task must
+     * be matched by a TOOL_* audit record written after the task started. A global counter would be
+     * satisfied by unrelated traffic and would also mis-fire when other audit rows (for example a
+     * recorded failure) are the only thing in the window.
+     */
+    const taskStartedAt = new Date(this.db.getTask(input.taskId)?.createdAt ?? 0).getTime();
+    const auditAll = this.db.listAudit(500);
+    const toolAudit = auditAll.filter((a) => a.action.startsWith('TOOL_') && new Date(a.ts).getTime() >= taskStartedAt);
+    // Only tool-produced evidence kinds oblige a tool audit trail; a model answer does not.
+    const TOOL_KINDS = new Set(['tool_output', 'file_readback', 'test_run', 'system_telemetry', 'security_scan']);
+    const taskEvidence = this.db.listEvidence(input.taskId).filter((e) => TOOL_KINDS.has(e.kind));
     checks.push({
       name: 'tool decisions audited',
-      pass: audit.length > 0 || auditAll.length === 0 || input.runs.every((r) => !r.evidenceIds.length),
-      detail: audit.length > 0 ? `${audit.length} tool audit records in window` : 'no tool executions in this task to audit'
+      pass: toolAudit.length > 0 || taskEvidence.length === 0,
+      detail: toolAudit.length > 0
+        ? `${toolAudit.length} tool audit record(s) for this task`
+        : taskEvidence.length === 0
+          ? 'no tool executions in this task to audit'
+          : `${taskEvidence.length} tool evidence row(s) but no tool audit record exists`
     });
 
     const denied = this.db.listAudit(200).filter((a) => a.decision === 'DENY' && a.action === 'TOOL_EXECUTED');

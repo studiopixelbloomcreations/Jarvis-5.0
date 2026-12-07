@@ -616,8 +616,10 @@ export class Orchestrator {
           const agentContext = [context, dependencyOutput].filter(Boolean).join('\n\n') || '(no grounding material was supplied)';
           this.db.updateStep(`${taskId}_sp_${sp.key}`, { status: 'RUNNING', startedAt: new Date().toISOString() });
           this.emit(taskId, 'RUNNING', `${sp.roleName} is working.`);
-          // A specialist with tools executes them for real; one without tools may only reason.
-          if (sp.tools.length > 0) {
+          // A specialist whose plan binds tools executes them for real. A specialist that only
+          // inherited its role's capability list reasons over what it was given — the executor would
+          // otherwise demand tool calls from steps the plan designed as analysis.
+          if (sp.tools.length > 0 && sp.toolsBound) {
             const role = getRole(sp.role);
             const execution = await executeAgent(
               { db: this.db, models: this.models, tools: this.tools, failures: this.failures },
@@ -632,6 +634,7 @@ export class Orchestrator {
                 taskId,
                 stepId: `${taskId}_sp_${sp.key}`,
                 objective: sp.objective,
+                ownerRequest: request,
                 context: agentContext,
                 onTrace: (trace) => {
                   this.emit(taskId, 'RUNNING', `${sp.roleName} ran ${trace.tool}: ${trace.summary.slice(0, 160)}`);
