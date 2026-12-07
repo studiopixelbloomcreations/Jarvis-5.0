@@ -103,8 +103,18 @@ export function createApp(services: Services): express.Express {
     });
   });
 
+  // The identity block lets the launcher tell this project's instance from an unrelated process
+  // holding the same port. It contains no secrets: app name, data directory, pid, build version.
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, version: services.env.appVersion, time: new Date().toISOString() });
+    res.json({
+      ok: true,
+      app: 'j.a.r.v.i.s',
+      version: services.env.appVersion,
+      pid: process.pid,
+      dataDir: services.env.dataDir,
+      startedAt: new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString(),
+      time: new Date().toISOString()
+    });
   });
 
   app.post('/api/auth/login', (req, res) => {

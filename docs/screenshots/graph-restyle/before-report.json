@@ -1,0 +1,13 @@
+{
+  "tag": "before",
+  "base": "http://localhost:4173",
+  "at": "2026-12-07T20:12:38.282Z",
+  "shots": [
+    "/home/user/jarvis/docs/screenshots/graph-restyle/before-galaxy.png",
+    "/home/user/jarvis/docs/screenshots/graph-restyle/before-workshop.png",
+    "/home/user/jarvis/docs/screenshots/graph-restyle/before-memory.png",
+    "/home/user/jarvis/docs/screenshots/graph-restyle/before-settings.png",
+    "/home/user/jarvis/docs/screenshots/graph-restyle/before-incidents.png"
+  ],
+  "errors": []
+}

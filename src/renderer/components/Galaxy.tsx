@@ -92,6 +92,11 @@ function layoutNodes(nodes: GraphNode[], edges: GraphEdge[], categories: string[
   return [...byId.values()];
 }
 
+/**
+ * Graph-scoped label sprite: a soft glow behind small, letter-spaced text, drawn below the node like
+ * a celestial caption. Rendered on the graph canvas only — no global stylesheet is involved, so no
+ * other screen can be affected.
+ */
 function makeLabelSprite(text: string, color: string): THREE.Sprite {
   const canvas = document.createElement('canvas');
   const scale = 2;
@@ -99,17 +104,42 @@ function makeLabelSprite(text: string, color: string): THREE.Sprite {
   canvas.height = 32 * scale;
   const ctx = canvas.getContext('2d')!;
   ctx.scale(scale, scale);
-  ctx.font = '600 15px ui-sans-serif, system-ui, sans-serif';
-  ctx.fillStyle = color;
+  const label = text.length > 24 ? `${text.slice(0, 23)}…` : text;
+  ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
+  ctx.letterSpacing = '1.5px';
   ctx.textBaseline = 'middle';
-  const label = text.length > 22 ? `${text.slice(0, 21)}…` : text;
-  ctx.fillText(label, 4, 16);
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 9;
+  ctx.fillStyle = color;
+  ctx.fillText(label, 5, 16);
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = 0.85;
+  ctx.fillStyle = '#dff9ff';
+  ctx.fillText(label, 5, 16);
   const texture = new THREE.CanvasTexture(canvas);
   texture.minFilter = THREE.LinearFilter;
-  const material = new THREE.SpriteMaterial({ map: texture, transparent: true, opacity: 0.82, depthWrite: false });
+  const material = new THREE.SpriteMaterial({ map: texture, transparent: true, opacity: 0.62, depthWrite: false });
   const sprite = new THREE.Sprite(material);
   sprite.scale.set(34, 4.25, 1);
   return sprite;
+}
+
+/** Radial glow texture shared by the halo layer. */
+function makeGlowTexture(inner = 'rgba(255,255,255,0.95)', mid = 'rgba(255,255,255,0.28)'): THREE.Texture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  gradient.addColorStop(0, inner);
+  gradient.addColorStop(0.35, mid);
+  gradient.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.minFilter = THREE.LinearFilter;
+  return texture;
 }
 
 export default function Galaxy(props: GalaxyProps): JSX.Element {
@@ -122,6 +152,7 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     edgeGeometry: THREE.BufferGeometry;
     pathLine: THREE.Line;
     labels: THREE.Sprite[];
+    glowLayer: THREE.Points;
     layout: NodeLayout[];
     indexOf: Map<string, number>;
     disposed: boolean;
@@ -146,7 +177,24 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x04070c, 0.0016);
+    scene.fog = new THREE.FogExp2(0x03060b, 0.0014);
+
+    // Background starfield: deterministic, additive, confined to this scene.
+    const starCount = props.lowPower ? 260 : 900;
+    const starPositions = new Float32Array(starCount * 3);
+    const starRand = seededRandom(90210);
+    for (let i = 0; i < starCount; i += 1) {
+      const r = 900 + starRand() * 1400;
+      const theta = starRand() * Math.PI * 2;
+      const phi = Math.acos(2 * starRand() - 1);
+      starPositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      starPositions[i * 3 + 1] = r * Math.cos(phi) * 0.6;
+      starPositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+    }
+    const starGeometry = new THREE.BufferGeometry();
+    starGeometry.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+    const starMaterial = new THREE.PointsMaterial({ color: 0x9fe8ff, size: 2.6, sizeAttenuation: true, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false });
+    scene.add(new THREE.Points(starGeometry, starMaterial));
     const camera = new THREE.PerspectiveCamera(52, width / height, 1, 4000);
     camera.position.set(0, 60, cameraState.current.distance);
 
@@ -173,6 +221,58 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     scene.add(mesh);
 
+    /*
+     * Halo layer: one additive point cloud. A single draw call, per-node colour and size, depth-tested
+     * so the bloom sits behind the core instead of washing the cluster out.
+     */
+    const glowGeometry = new THREE.BufferGeometry();
+    const glowPositions = new Float32Array(layout.length * 3);
+    const glowColors = new Float32Array(layout.length * 3);
+    const glowSizes = new Float32Array(layout.length);
+    layout.forEach((entry, i) => {
+      glowPositions[i * 3] = entry.position.x;
+      glowPositions[i * 3 + 1] = entry.position.y;
+      glowPositions[i * 3 + 2] = entry.position.z;
+      glowColors[i * 3] = entry.color.r;
+      glowColors[i * 3 + 1] = entry.color.g;
+      glowColors[i * 3 + 2] = entry.color.b;
+      glowSizes[i] = entry.radius * (props.lowPower ? 3.2 : 8.5);
+    });
+    glowGeometry.setAttribute('position', new THREE.BufferAttribute(glowPositions, 3));
+    glowGeometry.setAttribute('color', new THREE.BufferAttribute(glowColors, 3));
+    glowGeometry.setAttribute('size', new THREE.BufferAttribute(glowSizes, 1));
+    const glowTexture = makeGlowTexture();
+    const glowMaterial = new THREE.ShaderMaterial({
+      uniforms: { map: { value: glowTexture }, uOpacity: { value: props.lowPower ? 0.2 : 0.26 } },
+      vertexShader: `
+        attribute float size;
+        varying vec3 vColor;
+        void main() {
+          vColor = color;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = size * (320.0 / max(1.0, -mv.z));
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D map;
+        uniform float uOpacity;
+        varying vec3 vColor;
+        void main() {
+          float a = texture2D(map, gl_PointCoord).a;
+          if (a < 0.01) discard;
+          gl_FragColor = vec4(vColor, 1.0) * a * uOpacity;
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.AdditiveBlending,
+      vertexColors: true
+    });
+    const glowLayer = new THREE.Points(glowGeometry, glowMaterial);
+    scene.add(glowLayer);
+
     // Edges
     const positions = new Float32Array(props.edges.length * 6);
     const colors = new Float32Array(props.edges.length * 6);
@@ -187,7 +287,7 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     const edgeGeometry = new THREE.BufferGeometry();
     edgeGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     edgeGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    const edgeMaterial = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending });
+    const edgeMaterial = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.13, blending: THREE.AdditiveBlending });
     scene.add(new THREE.LineSegments(edgeGeometry, edgeMaterial));
 
     // Path highlight line (reused for tracing)
@@ -203,13 +303,13 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     const hubNodes = [...layout].sort((a, b) => b.node.degree - a.node.degree).slice(0, labelBudget);
     for (const entry of hubNodes) {
       const sprite = makeLabelSprite(entry.node.title, categoryColor(entry.node.category, categories));
-      sprite.position.copy(entry.position).add(new THREE.Vector3(0, entry.radius + 3.4, 0));
+      sprite.position.copy(entry.position).add(new THREE.Vector3(0, -(entry.radius + 2.8), 0));
       sprite.visible = props.options.labels && props.nodes.length < 900;
       scene.add(sprite);
       labels.push(sprite);
     }
 
-    stateRef.current = { renderer, scene, camera, mesh, edgeGeometry, pathLine, labels, layout, indexOf, disposed: false };
+    stateRef.current = { renderer, scene, camera, mesh, edgeGeometry, pathLine, labels, layout, indexOf, glowLayer, disposed: false };
 
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
@@ -328,7 +428,7 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     const observer = new ResizeObserver(onResize);
     observer.observe(host);
 
-    stateRef.current = { renderer, scene, camera, mesh, edgeGeometry, pathLine, labels, layout, indexOf, disposed: false };
+    stateRef.current = { renderer, scene, camera, mesh, edgeGeometry, pathLine, labels, layout, indexOf, glowLayer, disposed: false };
 
     return () => {
       running = false;
@@ -339,6 +439,14 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
       renderer.domElement.removeEventListener('wheel', onWheel);
       mesh.geometry.dispose();
       material.dispose();
+      starGeometry.dispose();
+      starMaterial.dispose();
+      const glow = stateRef.current?.glowLayer;
+      if (glow) {
+        glow.geometry.dispose();
+        (glow.material as THREE.ShaderMaterial).dispose();
+        glowTexture.dispose();
+      }
       edgeGeometry.dispose();
       labels.forEach((l) => {
         l.material.map?.dispose();
