@@ -69,6 +69,22 @@ bus.subscribe((event) => {
   }
 });
 
+/* ------------------------------------------------------------------ */
+/* Knowledge intelligence: monitoring, restart recovery, queue draining */
+/* ------------------------------------------------------------------ */
+
+// Work that was running when the process died is retried, not lost.
+const requeuedKnowledgeWork = services.db.requeueRunning();
+if (requeuedKnowledgeWork > 0) logger.info('requeued interrupted knowledge work', { count: requeuedKnowledgeWork });
+services.watcher.start();
+
+// Drain the persistent queue on a timer. Each pass is bounded so the server stays responsive;
+// a model failure leaves the item pending (up to three attempts) and is logged as a failure.
+const intelligenceTimer = setInterval(() => {
+  if (!services.intelligence.enabled()) return;
+  void services.intelligence.processQueue(2).catch((err) => logger.warn('intelligence pass failed', { error: (err as Error).message }));
+}, 15_000);
+
 // Reminder scheduler: real timers persisted in SQLite, fired through the event bus.
 const reminderTimer = setInterval(() => {
   const due = services.db.dueReminders(new Date().toISOString());
@@ -115,6 +131,8 @@ server.listen(env.port, env.host, () => {
 function shutdown(signal: string): void {
   logger.info('shutting down', { signal });
   clearInterval(reminderTimer);
+  clearInterval(intelligenceTimer);
+  services.watcher.stop();
   void services.voice.stop();
   server.close(() => {
     services.db.db.pragma('wal_checkpoint(TRUNCATE)');

@@ -83,14 +83,14 @@ describe('BRAIN API — the model id can be set from the UI, not only from .env'
     const res = await request(ctx.app)
       .post('/api/orchestration/brain')
       .set(authHeader(ctx))
-      .send({ modelId: 'nvidia/nemotron-3-ultra-550b-a55b' });
+      .send({ modelId: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning' });
     expect(res.status).toBe(200);
-    expect(res.body.mainModel).toBe('nvidia/nemotron-3-ultra-550b-a55b');
+    expect(res.body.mainModel).toBe('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
     expect(res.body.updatedProfiles.length).toBeGreaterThan(0);
 
     const profiles = (await request(ctx.app).get('/api/models').set(authHeader(ctx))).body.raw as Array<{ profileId: string; endpointType: string; modelId: string }>;
     for (const p of profiles.filter((x) => x.endpointType === 'NVIDIA_NIM')) {
-      expect(p.modelId).toBe('nvidia/nemotron-3-ultra-550b-a55b');
+      expect(p.modelId).toBe('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
     }
   });
 
@@ -123,7 +123,7 @@ describe('CONFIG — a stale .env sentinel must not freeze the app', () => {
       const diag = result.diagnostics.find((d) => d.key === 'JARVIS_NIM_MAIN_MODEL');
       expect(diag?.status).toBe('DEFAULTED');
       expect(diag?.detail).toMatch(/ignored the placeholder/);
-      expect(result.values.JARVIS_NIM_MAIN_MODEL).toBe('nvidia/nemotron-3-ultra-550b-a55b');
+      expect(result.values.JARVIS_NIM_MAIN_MODEL).toBe('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
     } finally {
       if (previous === undefined) delete process.env.JARVIS_NIM_MAIN_MODEL;
       else process.env.JARVIS_NIM_MAIN_MODEL = previous;

@@ -22,6 +22,10 @@ export const BRAIN_PROFILE = 'nim.reasoning';
 
 export type BrainErrorCode =
   | 'CREDENTIAL_MISSING'
+  | 'AUTHENTICATION_FAILED'
+  | 'MODEL_UNAVAILABLE'
+  | 'EMPTY_COMPLETION'
+  | 'TRUNCATED_COMPLETION'
   | 'MODEL_NOT_CONFIGURED'
   | 'PROVIDER_UNREACHABLE'
   | 'RATE_LIMITED'
@@ -276,6 +280,10 @@ export class NemotronBrain {
     if (lastError instanceof ProviderUnavailableError) {
       const map: Record<ProviderUnavailableError['blockerCode'], BrainErrorCode> = {
         CREDENTIAL_MISSING: 'CREDENTIAL_MISSING',
+        AUTHENTICATION_FAILED: 'AUTHENTICATION_FAILED',
+        MODEL_UNAVAILABLE: 'MODEL_UNAVAILABLE',
+        EMPTY_COMPLETION: 'EMPTY_COMPLETION',
+        TRUNCATED_COMPLETION: 'TRUNCATED_COMPLETION',
         PROVIDER_UNREACHABLE: 'PROVIDER_UNREACHABLE',
         RATE_LIMITED: 'RATE_LIMITED',
         DEPENDENCY_MISSING: 'MODEL_NOT_CONFIGURED'

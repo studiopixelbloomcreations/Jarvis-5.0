@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Env } from './env.js';
@@ -48,6 +49,60 @@ export interface StepRow {
   error: string | null;
   startedAt: string | null;
   finishedAt: string | null;
+}
+
+export interface QueueRow {
+  id: string;
+  noteId: string | null;
+  path: string;
+  op: 'UPSERT' | 'DELETE';
+  contentHash: string | null;
+  state: 'PENDING' | 'RUNNING' | 'DONE' | 'FAILED';
+  attempts: number;
+  lastError: string | null;
+  enqueuedAt: string;
+  updatedAt: string;
+  claimedAt: string | null;
+}
+
+export interface IntelligenceRow {
+  noteId: string;
+  contentHash: string;
+  modelId: string;
+  subject: string;
+  summary: string;
+  concepts: string[];
+  entities: Array<{ name: string; type: string }>;
+  dates: string[];
+  topics: string[];
+  tags: string[];
+  facts: string[];
+  decisions: string[];
+  tasks: string[];
+  relationships: Array<{ title: string; relation: string; reason?: string }>;
+  contradictionCandidates: Array<{ noteTitle: string; claim: string; otherClaim?: string }>;
+  confidence: number;
+  sourceRefs: string[];
+  validation: Record<string, unknown>;
+  status: 'VALIDATED' | 'REJECTED' | 'FAILED' | 'PENDING';
+  analysedAt: string;
+  validatedAt: string | null;
+  validatorModel: string | null;
+}
+
+export interface ContradictionRow {
+  id: string;
+  kind: string;
+  noteA: string;
+  noteB: string;
+  claimA: string;
+  claimB: string;
+  context: string;
+  explanation: string;
+  confidence: number;
+  status: string;
+  modelId: string | null;
+  detectedAt: string;
 }
 
 export interface NoteRow {
@@ -233,6 +288,92 @@ ALTER TABLE notes ADD COLUMN tags TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_notes_category ON notes(category);
 `
   },
+  {
+    /* Knowledge intelligence: a persistent queue, AI interpretations kept separate from the
+       note source, contradiction records, and a run ledger so every claim of progress can be
+       traced to a provider call. */
+    id: '003_intelligence',
+    sql: `
+CREATE TABLE IF NOT EXISTS note_queue (
+  id TEXT PRIMARY KEY,
+  note_id TEXT,
+  path TEXT NOT NULL,
+  op TEXT NOT NULL,
+  content_hash TEXT,
+  state TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  enqueued_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  claimed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_note_queue_state ON note_queue(state, enqueued_at);
+
+CREATE TABLE IF NOT EXISTS note_intelligence (
+  note_id TEXT PRIMARY KEY,
+  content_hash TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  subject TEXT,
+  summary TEXT,
+  concepts_json TEXT NOT NULL DEFAULT '[]',
+  entities_json TEXT NOT NULL DEFAULT '[]',
+  dates_json TEXT NOT NULL DEFAULT '[]',
+  topics_json TEXT NOT NULL DEFAULT '[]',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  facts_json TEXT NOT NULL DEFAULT '[]',
+  decisions_json TEXT NOT NULL DEFAULT '[]',
+  tasks_json TEXT NOT NULL DEFAULT '[]',
+  relationships_json TEXT NOT NULL DEFAULT '[]',
+  contradictions_json TEXT NOT NULL DEFAULT '[]',
+  confidence REAL NOT NULL DEFAULT 0,
+  source_refs_json TEXT NOT NULL DEFAULT '[]',
+  validation_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL,
+  analysed_at TEXT NOT NULL,
+  validated_at TEXT,
+  validator_model TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_note_intelligence_status ON note_intelligence(status);
+
+CREATE TABLE IF NOT EXISTS contradictions (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  note_a TEXT NOT NULL,
+  note_b TEXT NOT NULL,
+  claim_a TEXT NOT NULL,
+  claim_b TEXT NOT NULL,
+  context TEXT,
+  explanation TEXT,
+  confidence REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,
+  model_id TEXT,
+  detected_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_contradictions_status ON contradictions(status);
+
+CREATE TABLE IF NOT EXISTS ai_runs (
+  id TEXT PRIMARY KEY,
+  note_id TEXT,
+  stage TEXT NOT NULL,
+  model_id TEXT,
+  status TEXT NOT NULL,
+  latency_ms INTEGER,
+  tokens_in INTEGER,
+  tokens_out INTEGER,
+  detail TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_runs_created ON ai_runs(created_at);
+
+CREATE TABLE IF NOT EXISTS watch_state (
+  root TEXT PRIMARY KEY,
+  last_event_at TEXT,
+  last_scan_at TEXT,
+  events_seen INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+`
+  },
 ];
 
 const DEFAULT_PROFILES = [
@@ -240,7 +381,7 @@ const DEFAULT_PROFILES = [
     profileId: 'nim.fast',
     displayName: 'NIM · fast instruct',
     endpointType: 'NVIDIA_NIM',
-    modelId: 'nvidia/nemotron-3-ultra-550b-a55b',
+    modelId: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     credentialRef: 'nvidia-nim-primary',
     capabilities: { textInput: true, toolCalling: false, structuredOutput: true, vision: false },
@@ -250,7 +391,7 @@ const DEFAULT_PROFILES = [
     profileId: 'nim.reasoning',
     displayName: 'NIM · reasoning',
     endpointType: 'NVIDIA_NIM',
-    modelId: 'nvidia/nemotron-3-ultra-550b-a55b',
+    modelId: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     credentialRef: 'nvidia-nim-primary',
     capabilities: { textInput: true, toolCalling: false, structuredOutput: true, vision: false },
@@ -260,7 +401,7 @@ const DEFAULT_PROFILES = [
     profileId: 'nim.coding',
     displayName: 'NIM · coding',
     endpointType: 'NVIDIA_NIM',
-    modelId: 'nvidia/nemotron-3-ultra-550b-a55b',
+    modelId: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     credentialRef: 'nvidia-nim-primary',
     capabilities: { textInput: true, toolCalling: true, structuredOutput: true, vision: false },
@@ -270,7 +411,7 @@ const DEFAULT_PROFILES = [
     profileId: 'nim.tooluse',
     displayName: 'NIM · tool use',
     endpointType: 'NVIDIA_NIM',
-    modelId: 'nvidia/nemotron-3-ultra-550b-a55b',
+    modelId: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     credentialRef: 'nvidia-nim-primary',
     capabilities: { textInput: true, toolCalling: true, structuredOutput: true, vision: false },
@@ -280,7 +421,7 @@ const DEFAULT_PROFILES = [
     profileId: 'nim.vision',
     displayName: 'NIM · vision',
     endpointType: 'NVIDIA_NIM',
-    modelId: 'nvidia/nemotron-3-ultra-550b-a55b',
+    modelId: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     credentialRef: 'nvidia-nim-primary',
     capabilities: { textInput: true, toolCalling: false, structuredOutput: false, vision: true },
@@ -290,7 +431,7 @@ const DEFAULT_PROFILES = [
     profileId: 'gemini.live',
     displayName: 'Gemini Live · coordinator',
     endpointType: 'GOOGLE_GEMINI_LIVE',
-    modelId: 'gemini-4-live',
+    modelId: 'gemini-3.8-live',
     baseUrl: 'https://generativelanguage.googleapis.com',
     credentialRef: 'google-gemini-primary',
     capabilities: { audioInput: true, audioOutput: true, textInput: true, toolCalling: true },
@@ -922,6 +1063,297 @@ export class Db {
   }
 
   /* ------------------------------ settings --------------------------- */
+  getNoteByPath(file: string): NoteRow | null {
+    const r = this.db.prepare('SELECT * FROM notes WHERE path = ?').get(file) as Record<string, unknown> | undefined;
+    return r ? mapNote(r) : null;
+  }
+
+  /** Keeps a note's identity (and its intelligence) when the file is moved or renamed. */
+  repointNotePath(noteId: string, newPath: string): boolean {
+    try {
+      this.db.prepare('UPDATE notes SET path = ?, updated_at = ? WHERE id = ?').run(newPath, new Date().toISOString(), noteId);
+      return true;
+    } catch {
+      // A UNIQUE(path) collision means the new path is already a known note; leave both alone.
+      return false;
+    }
+  }
+
+  deleteIntelligence(noteId: string): void {
+    this.db.prepare('DELETE FROM note_intelligence WHERE note_id = ?').run(noteId);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Knowledge intelligence: persistent queue                            */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * Enqueues one unit of knowledge work. Enqueueing the same (path, op, hash) while an earlier
+   * copy is still pending is a no-op, so a burst of filesystem events cannot duplicate work.
+   */
+  enqueueNote(input: { noteId: string | null; path: string; op: 'UPSERT' | 'DELETE'; contentHash: string | null }): boolean {
+    const now = new Date().toISOString();
+    const existing = this.db
+      .prepare(
+        `SELECT id FROM note_queue
+          WHERE path = @path AND op = @op AND IFNULL(content_hash, '') = IFNULL(@hash, '')
+            AND state IN ('PENDING', 'RUNNING')`
+      )
+      .get({ path: input.path, op: input.op, hash: input.contentHash });
+    if (existing) return false;
+    const id = 'q-' + crypto.createHash('sha1').update(`${input.path}|${input.op}|${input.contentHash ?? ''}|${now}`).digest('hex').slice(0, 16);
+    this.db
+      .prepare(
+        `INSERT INTO note_queue (id, note_id, path, op, content_hash, state, attempts, enqueued_at, updated_at)
+         VALUES (@id, @noteId, @path, @op, @hash, 'PENDING', 0, @now, @now)`
+      )
+      .run({ id, noteId: input.noteId, path: input.path, op: input.op, hash: input.contentHash, now });
+    return true;
+  }
+
+  claimNextQueueItem(): QueueRow | null {
+    const now = new Date().toISOString();
+    const row = this.db
+      .prepare(`SELECT * FROM note_queue WHERE state = 'PENDING' ORDER BY enqueued_at ASC LIMIT 1`)
+      .get() as Record<string, unknown> | undefined;
+    if (!row) return null;
+    this.db.prepare(`UPDATE note_queue SET state = 'RUNNING', claimed_at = ?, updated_at = ?, attempts = attempts + 1 WHERE id = ?`).run(now, now, String(row.id));
+    return this.mapQueue({ ...row, state: 'RUNNING', claimed_at: now, attempts: Number(row.attempts) + 1 });
+  }
+
+  finishQueueItem(id: string, state: 'DONE' | 'FAILED' | 'PENDING', error?: string): void {
+    this.db
+      .prepare(`UPDATE note_queue SET state = ?, last_error = ?, updated_at = ? WHERE id = ?`)
+      .run(state, error ?? null, new Date().toISOString(), id);
+  }
+
+  /** Restart recovery: work that was running when the process died goes back to pending. */
+  requeueRunning(): number {
+    return this.db
+      .prepare(`UPDATE note_queue SET state = 'PENDING', updated_at = ? WHERE state = 'RUNNING'`)
+      .run(new Date().toISOString()).changes as number;
+  }
+
+  queueStats(): { pending: number; running: number; done: number; failed: number; oldestPendingAt: string | null } {
+    const counts = this.db.prepare(`SELECT state, COUNT(*) AS n FROM note_queue GROUP BY state`).all() as Array<{ state: string; n: number }>;
+    const get = (state: string) => counts.find((c) => c.state === state)?.n ?? 0;
+    const oldest = this.db.prepare(`SELECT MIN(enqueued_at) AS at FROM note_queue WHERE state = 'PENDING'`).get() as { at: string | null };
+    return { pending: get('PENDING'), running: get('RUNNING'), done: get('DONE'), failed: get('FAILED'), oldestPendingAt: oldest?.at ?? null };
+  }
+
+  listQueue(state: string | null, limit = 50): QueueRow[] {
+    const rows = state
+      ? (this.db.prepare(`SELECT * FROM note_queue WHERE state = ? ORDER BY enqueued_at DESC LIMIT ?`).all(state, limit) as Array<Record<string, unknown>>)
+      : (this.db.prepare(`SELECT * FROM note_queue ORDER BY enqueued_at DESC LIMIT ?`).all(limit) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapQueue(r));
+  }
+
+  private mapQueue(r: Record<string, unknown>): QueueRow {
+    return {
+      id: String(r.id),
+      noteId: (r.note_id as string | null) ?? null,
+      path: String(r.path),
+      op: String(r.op) as 'UPSERT' | 'DELETE',
+      contentHash: (r.content_hash as string | null) ?? null,
+      state: String(r.state) as QueueRow['state'],
+      attempts: Number(r.attempts ?? 0),
+      lastError: (r.last_error as string | null) ?? null,
+      enqueuedAt: String(r.enqueued_at),
+      updatedAt: String(r.updated_at),
+      claimedAt: (r.claimed_at as string | null) ?? null
+    };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Knowledge intelligence: AI interpretations (never the note source)  */
+  /* ------------------------------------------------------------------ */
+
+  saveIntelligence(row: IntelligenceRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO note_intelligence (note_id, content_hash, model_id, subject, summary, concepts_json,
+           entities_json, dates_json, topics_json, tags_json, facts_json, decisions_json, tasks_json,
+           relationships_json, contradictions_json, confidence, source_refs_json, validation_json,
+           status, analysed_at, validated_at, validator_model)
+         VALUES (@noteId, @contentHash, @modelId, @subject, @summary, @concepts, @entities, @dates, @topics,
+           @tags, @facts, @decisions, @tasks, @relationships, @contradictions, @confidence, @sourceRefs,
+           @validation, @status, @analysedAt, @validatedAt, @validatorModel)
+         ON CONFLICT(note_id) DO UPDATE SET
+           content_hash = excluded.content_hash, model_id = excluded.model_id, subject = excluded.subject,
+           summary = excluded.summary, concepts_json = excluded.concepts_json, entities_json = excluded.entities_json,
+           dates_json = excluded.dates_json, topics_json = excluded.topics_json, tags_json = excluded.tags_json,
+           facts_json = excluded.facts_json, decisions_json = excluded.decisions_json, tasks_json = excluded.tasks_json,
+           relationships_json = excluded.relationships_json, contradictions_json = excluded.contradictions_json,
+           confidence = excluded.confidence, source_refs_json = excluded.source_refs_json,
+           validation_json = excluded.validation_json, status = excluded.status, analysed_at = excluded.analysed_at,
+           validated_at = excluded.validated_at, validator_model = excluded.validator_model`
+      )
+      .run({
+        noteId: row.noteId,
+        contentHash: row.contentHash,
+        modelId: row.modelId,
+        subject: row.subject,
+        summary: row.summary,
+        concepts: JSON.stringify(row.concepts),
+        entities: JSON.stringify(row.entities),
+        dates: JSON.stringify(row.dates),
+        topics: JSON.stringify(row.topics),
+        tags: JSON.stringify(row.tags),
+        facts: JSON.stringify(row.facts),
+        decisions: JSON.stringify(row.decisions),
+        tasks: JSON.stringify(row.tasks),
+        relationships: JSON.stringify(row.relationships),
+        contradictions: JSON.stringify(row.contradictionCandidates),
+        confidence: row.confidence,
+        sourceRefs: JSON.stringify(row.sourceRefs),
+        validation: JSON.stringify(row.validation),
+        status: row.status,
+        analysedAt: row.analysedAt,
+        validatedAt: row.validatedAt,
+        validatorModel: row.validatorModel
+      });
+  }
+
+  getIntelligence(noteId: string): IntelligenceRow | null {
+    const r = this.db.prepare(`SELECT * FROM note_intelligence WHERE note_id = ?`).get(noteId) as Record<string, unknown> | undefined;
+    return r ? this.mapIntelligence(r) : null;
+  }
+
+  listIntelligence(limit = 200, status?: string): IntelligenceRow[] {
+    const rows = status
+      ? (this.db.prepare(`SELECT * FROM note_intelligence WHERE status = ? ORDER BY analysed_at DESC LIMIT ?`).all(status, limit) as Array<Record<string, unknown>>)
+      : (this.db.prepare(`SELECT * FROM note_intelligence ORDER BY analysed_at DESC LIMIT ?`).all(limit) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapIntelligence(r));
+  }
+
+  private mapIntelligence(r: Record<string, unknown>): IntelligenceRow {
+    const parse = <T>(value: unknown, fallback: T): T => {
+      try {
+        return JSON.parse(String(value)) as T;
+      } catch {
+        return fallback;
+      }
+    };
+    return {
+      noteId: String(r.note_id),
+      contentHash: String(r.content_hash),
+      modelId: String(r.model_id),
+      subject: (r.subject as string) ?? '',
+      summary: (r.summary as string) ?? '',
+      concepts: parse<string[]>(r.concepts_json, []),
+      entities: parse<Array<{ name: string; type: string }>>(r.entities_json, []),
+      dates: parse<string[]>(r.dates_json, []),
+      topics: parse<string[]>(r.topics_json, []),
+      tags: parse<string[]>(r.tags_json, []),
+      facts: parse<string[]>(r.facts_json, []),
+      decisions: parse<string[]>(r.decisions_json, []),
+      tasks: parse<string[]>(r.tasks_json, []),
+      relationships: parse<Array<{ title: string; relation: string; reason?: string }>>(r.relationships_json, []),
+      contradictionCandidates: parse<Array<{ noteTitle: string; claim: string; otherClaim?: string }>>(r.contradictions_json, []),
+      confidence: Number(r.confidence ?? 0),
+      sourceRefs: parse<string[]>(r.source_refs_json, []),
+      validation: parse<Record<string, unknown>>(r.validation_json, {}),
+      status: String(r.status) as IntelligenceRow['status'],
+      analysedAt: String(r.analysed_at),
+      validatedAt: (r.validated_at as string | null) ?? null,
+      validatorModel: (r.validator_model as string | null) ?? null
+    };
+  }
+
+  saveContradiction(row: ContradictionRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO contradictions (id, kind, note_a, note_b, claim_a, claim_b, context, explanation, confidence, status, model_id, detected_at)
+         VALUES (@id, @kind, @noteA, @noteB, @claimA, @claimB, @context, @explanation, @confidence, @status, @modelId, @detectedAt)
+         ON CONFLICT(id) DO UPDATE SET
+           claim_a = excluded.claim_a, claim_b = excluded.claim_b, context = excluded.context,
+           explanation = excluded.explanation, confidence = excluded.confidence, status = excluded.status,
+           model_id = excluded.model_id, detected_at = excluded.detected_at`
+      )
+      .run(row);
+  }
+
+  listContradictions(limit = 100, status?: string): ContradictionRow[] {
+    const rows = status
+      ? (this.db.prepare(`SELECT * FROM contradictions WHERE status = ? ORDER BY detected_at DESC LIMIT ?`).all(status, limit))
+      : (this.db.prepare(`SELECT * FROM contradictions ORDER BY detected_at DESC LIMIT ?`).all(limit));
+    return (rows as Array<Record<string, unknown>>).map((r) => ({
+      id: String(r.id),
+      kind: String(r.kind),
+      noteA: String(r.note_a),
+      noteB: String(r.note_b),
+      claimA: String(r.claim_a),
+      claimB: String(r.claim_b),
+      context: (r.context as string) ?? '',
+      explanation: (r.explanation as string) ?? '',
+      confidence: Number(r.confidence ?? 0),
+      status: String(r.status),
+      modelId: (r.model_id as string | null) ?? null,
+      detectedAt: String(r.detected_at)
+    }));
+  }
+
+  recordAiRun(row: { id: string; noteId: string | null; stage: string; modelId: string | null; status: string; latencyMs?: number; tokensIn?: number; tokensOut?: number; detail?: string }): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO ai_runs (id, note_id, stage, model_id, status, latency_ms, tokens_in, tokens_out, detail, created_at)
+         VALUES (@id, @noteId, @stage, @modelId, @status, @latencyMs, @tokensIn, @tokensOut, @detail, @now)`
+      )
+      .run({
+        id: row.id,
+        noteId: row.noteId,
+        stage: row.stage,
+        modelId: row.modelId,
+        status: row.status,
+        latencyMs: row.latencyMs ?? null,
+        tokensIn: row.tokensIn ?? null,
+        tokensOut: row.tokensOut ?? null,
+        detail: row.detail ? row.detail.slice(0, 500) : null,
+        now: new Date().toISOString()
+      });
+  }
+
+  listAiRuns(limit = 50): Array<{ id: string; noteId: string | null; stage: string; modelId: string | null; status: string; latencyMs: number | null; tokensIn: number | null; tokensOut: number | null; detail: string | null; createdAt: string }> {
+    const rows = this.db.prepare(`SELECT * FROM ai_runs ORDER BY created_at DESC LIMIT ?`).all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      noteId: (r.note_id as string | null) ?? null,
+      stage: String(r.stage),
+      modelId: (r.model_id as string | null) ?? null,
+      status: String(r.status),
+      latencyMs: r.latency_ms === null ? null : Number(r.latency_ms),
+      tokensIn: r.tokens_in === null ? null : Number(r.tokens_in),
+      tokensOut: r.tokens_out === null ? null : Number(r.tokens_out),
+      detail: (r.detail as string | null) ?? null,
+      createdAt: String(r.created_at)
+    }));
+  }
+
+  touchWatchState(root: string, patch: { event?: boolean; scan?: boolean; events?: number }): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO watch_state (root, last_event_at, last_scan_at, events_seen, updated_at)
+         VALUES (@root, @lastEvent, @lastScan, @events, @now)
+         ON CONFLICT(root) DO UPDATE SET
+           last_event_at = COALESCE(@lastEvent, watch_state.last_event_at),
+           last_scan_at = COALESCE(@lastScan, watch_state.last_scan_at),
+           events_seen = watch_state.events_seen + @events,
+           updated_at = @now`
+      )
+      .run({ root, lastEvent: patch.event ? now : null, lastScan: patch.scan ? now : null, events: patch.events ?? 0, now });
+  }
+
+  listWatchState(): Array<{ root: string; lastEventAt: string | null; lastScanAt: string | null; eventsSeen: number }> {
+    const rows = this.db.prepare(`SELECT * FROM watch_state`).all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      root: String(r.root),
+      lastEventAt: (r.last_event_at as string | null) ?? null,
+      lastScanAt: (r.last_scan_at as string | null) ?? null,
+      eventsSeen: Number(r.events_seen ?? 0)
+    }));
+  }
+
   getSetting(key: string): string | null {
     const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
     return row?.value ?? null;

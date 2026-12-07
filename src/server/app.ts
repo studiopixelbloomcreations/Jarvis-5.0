@@ -324,8 +324,147 @@ export function createApp(services: Services): express.Express {
     const limit = Math.min(Number(req.query.limit ?? 1500), 5000);
     const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : null;
     const query = typeof req.query.q === 'string' && req.query.q ? req.query.q : null;
-    res.json(services.knowledge.snapshot({ limitNodes: limit, category, query }));
+    const snapshot = services.knowledge.snapshot({ limitNodes: limit, category, query });
+    // Real processing state, recorded contradictions and unvalidated proposals. Nothing here is
+    // synthesised: every field comes from a row the pipeline wrote.
+    const intelligence = new Map(services.db.listIntelligence(5000).map((row) => [row.noteId, row]));
+    const nodes = snapshot.nodes.map((node) => {
+      const row = intelligence.get(node.id);
+      return row
+        ? {
+            ...node,
+            intelligence: {
+              status: row.status,
+              confidence: row.confidence,
+              subject: row.subject || undefined,
+              analysedAt: row.analysedAt
+            }
+          }
+        : node;
+    });
+    const contradictions = services.db
+      .listContradictions(200, 'CONTRADICTION')
+      .filter((c) => nodes.some((n) => n.id === c.noteA) && nodes.some((n) => n.id === c.noteB))
+      .map((c) => ({ id: c.id, noteA: c.noteA, noteB: c.noteB, claimA: c.claimA, claimB: c.claimB, kind: c.kind, confidence: c.confidence, explanation: c.explanation }));
+    const proposedEdges = services.db
+      .listIntelligence(5000)
+      .flatMap((row) =>
+        row.relationships
+          .map((rel) => {
+            const target = services.db.listNotes(5000).find((n) => n.title.toLowerCase() === rel.title.toLowerCase());
+            if (!target) return null;
+            if (row.status === 'VALIDATED') return null;
+            return { source: row.noteId, target: target.id, relation: rel.relation, reason: rel.reason };
+          })
+          .filter((edge): edge is { source: string; target: string; relation: string; reason: string } => edge !== null)
+      )
+      .slice(0, 200);
+    res.json({ ...snapshot, nodes, contradictions, proposedEdges });
   });
+
+  /* ------------------------------------------------------------------ */
+  /* Filesystem monitoring                                               */
+  /* ------------------------------------------------------------------ */
+
+  api.get('/watch/status', (_req, res) => res.json(services.watcher.status()));
+
+  api.post('/watch/scan', asyncRoute(async (_req, res) => {
+    const started = Date.now();
+    const result = services.watcher.scanNow();
+    services.db.audit({ actor: 'user', action: 'WATCH_SCAN', target: 'workspace', decision: 'ALLOW', detail: `queued ${result.enqueuedUpserts} upsert(s), ${result.enqueuedDeletes} delete(s)` });
+    res.json({ ...result, queue: services.db.queueStats(), latencyMs: Date.now() - started });
+  }));
+
+  api.post('/watch/drain', asyncRoute(async (_req, res) => {
+    res.json({ ...services.watcher.drain(), queue: services.db.queueStats() });
+  }));
+
+  /* ------------------------------------------------------------------ */
+  /* Knowledge intelligence                                              */
+  /* ------------------------------------------------------------------ */
+
+  api.get('/intelligence/status', (_req, res) => res.json({ ...services.intelligence.status(), watch: services.watcher.status() }));
+
+  api.get('/intelligence/runs', (req, res) => {
+    const limit = Math.min(Number(req.query.limit ?? 50), 500);
+    res.json({ runs: services.db.listAiRuns(limit) });
+  });
+
+  api.get('/intelligence/queue', (req, res) => {
+    const state = typeof req.query.state === 'string' && req.query.state ? req.query.state : null;
+    res.json({ queue: services.db.listQueue(state, 100), stats: services.db.queueStats() });
+  });
+
+  api.post('/intelligence/enabled', (req, res) => {
+    const enabled = req.body?.enabled;
+    if (typeof enabled !== 'boolean') {
+      res.status(400).json({ error: 'enabled must be a boolean.' });
+      return;
+    }
+    services.intelligence.setEnabled(enabled);
+    res.json({ ok: true, ...services.intelligence.status() });
+  });
+
+  api.post('/intelligence/enqueue', asyncRoute(async (req, res) => {
+    const queued = services.intelligence.enqueueUnanalysed(Number(req.body?.limit ?? 500));
+    res.json({ queued, queue: services.db.queueStats() });
+  }));
+
+  api.post('/intelligence/process', asyncRoute(async (req, res) => {
+    const noteId = typeof req.body?.noteId === 'string' ? req.body.noteId : null;
+    if (noteId) {
+      const note = services.db.getNote(noteId);
+      if (!note) {
+        res.status(404).json({ error: 'Unknown note.' });
+        return;
+      }
+      const result = await services.intelligence.processNote(note);
+      res.json({ result });
+      return;
+    }
+    const limit = Math.max(1, Math.min(Number(req.body?.limit ?? 1), 10));
+    const outcome = await services.intelligence.processQueue(limit);
+    res.json({ ...outcome, queue: services.db.queueStats() });
+  }));
+
+  api.get('/intelligence/note/:id', (req, res) => {
+    const row = services.db.getIntelligence(String(req.params.id));
+    if (!row) {
+      res.status(404).json({ error: 'No analysis stored for that note.' });
+      return;
+    }
+    res.json({ intelligence: row });
+  });
+
+  api.get('/intelligence/contradictions', (req, res) => {
+    const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
+    const contradictions = services.db.listContradictions(200, status);
+    const titles = new Map(services.db.listNotes(5000).map((n) => [n.id, n.title]));
+    res.json({
+      contradictions: contradictions.map((c) => ({ ...c, titleA: titles.get(c.noteA) ?? c.noteA, titleB: titles.get(c.noteB) ?? c.noteB }))
+    });
+  });
+
+  api.post('/intelligence/contradictions/scan', asyncRoute(async (req, res) => {
+    const limit = Math.max(1, Math.min(Number(req.body?.limit ?? 8), 25));
+    const outcome = await services.intelligence.detectContradictions(limit);
+    res.json(outcome);
+  }));
+
+  /* ------------------------------------------------------------------ */
+  /* Gemini Live diagnostics                                             */
+  /* ------------------------------------------------------------------ */
+
+  api.post('/voice/diagnostic', asyncRoute(async (_req, res) => {
+    const diagnostic = await services.voice.runDiagnostic();
+    services.db.audit({ actor: 'user', action: 'VOICE_DIAGNOSTIC', target: diagnostic.liveModelId, decision: diagnostic.state === 'HEALTHY' ? 'ALLOW' : 'DENY', detail: diagnostic.stages.map((s) => `${s.name}:${s.status}`).join(' ') });
+    res.json(diagnostic);
+  }));
+
+  api.get('/voice/probe', asyncRoute(async (req, res) => {
+    const force = req.query.force === '1';
+    res.json(await services.voice.probeLive({ force }));
+  }));
 
   api.get('/graph/node/:id', (req, res) => {
     const note = services.knowledge.getNote(String(req.params.id));

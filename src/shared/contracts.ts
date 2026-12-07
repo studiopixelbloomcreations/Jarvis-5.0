@@ -141,6 +141,13 @@ export interface GraphNode {
   updatedAt: string;
   degree: number;
   provenance: string;
+  /** Real processing state from the knowledge-intelligence pipeline, when one exists. */
+  intelligence?: {
+    status: 'VALIDATED' | 'REJECTED' | 'FAILED' | 'PENDING';
+    confidence: number;
+    subject?: string;
+    analysedAt?: string;
+  };
 }
 
 export interface GraphEdge {
@@ -160,6 +167,10 @@ export interface GraphSnapshot {
   edgeCount: number;
   truncated: boolean;
   generatedAt: string;
+  /** Recorded contradictions between two preserved source notes. */
+  contradictions?: Array<{ id: string; noteA: string; noteB: string; claimA: string; claimB: string; kind: string; confidence: number; explanation: string }>;
+  /** Edges proposed by the analyser that the validator has not approved: never rendered as fact. */
+  proposedEdges?: Array<{ source: string; target: string; relation: string; reason?: string }>;
 }
 
 /* ------------------------------------------------------------------ */
@@ -175,6 +186,16 @@ export interface CapabilityInfo {
   stateDetail?: string;
 }
 
+export type ProviderHealth =
+  | 'HEALTHY'
+  | 'DEGRADED'
+  | 'UNAVAILABLE'
+  | 'MISCONFIGURED'
+  | 'AUTHENTICATION_FAILED'
+  | 'QUOTA_LIMITED'
+  | 'CONFIGURATION_REQUIRED'
+  | 'UNKNOWN';
+
 export interface ProviderStatus {
   providerId: string;
   displayName: string;
@@ -184,7 +205,7 @@ export interface ProviderStatus {
   credentialRef: string;
   credentialPresent: boolean;
   enabled: boolean;
-  health: 'UNKNOWN' | 'HEALTHY' | 'DEGRADED' | 'UNAVAILABLE' | 'CONFIGURATION_REQUIRED';
+  health: ProviderHealth;
   capabilities: Record<string, boolean>;
   lastCheckedAt?: string;
   detail?: string;
@@ -234,7 +255,10 @@ export type ServerEvent =
   | { type: 'voice.audio'; payload: { pcmBase64: string; mimeType: string } }
   | { type: 'voice.interrupted'; payload: Record<string, never> }
   | { type: 'memory.updated'; payload: { id: string; action: 'created' | 'updated' | 'deleted' } }
-  | { type: 'audit.event'; payload: { action: string; capability?: string; decision?: string; at: string } };
+  | { type: 'audit.event'; payload: { action: string; capability?: string; decision?: string; at: string } }
+  | { type: 'knowledge.watch'; payload: { scanned: number; enqueuedUpserts: number; enqueuedDeletes: number; renamed: number; at: string } }
+  | { type: 'knowledge.intelligence'; payload: { noteId: string; status: string; confidence: number } }
+  | { type: 'knowledge.contradictions'; payload: { recorded: number; adjudicated: number } };
 
 /* ------------------------------------------------------------------ */
 /* Validation schemas (untrusted boundaries)                           */

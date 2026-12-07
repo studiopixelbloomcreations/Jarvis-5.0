@@ -1,0 +1,160 @@
+# Knowledge intelligence + live repair — validation report (December 2026)
+
+Everything below was executed against the running backend on this build, with real NVIDIA
+Nemotron calls and real Gemini Live sessions. Each figure comes from a command that can be
+re-run; nothing is projected. Items that could not be executed in this environment are listed
+in §7 rather than implied as done.
+
+## 1. What Part A adds
+
+| Capability | Where | State |
+|---|---|---|
+| Workspace watcher — indexes create/modify/rename/delete with no API call | `src/server/core/watcher.ts` | implemented, verified |
+| Analysis → validation → persistence per note, on NVIDIA Nemotron | `src/server/core/intelligence.ts` | implemented, verified |
+| Typed entity correction instead of rejection | `normaliseEntityType()` / `correctedEntities` | implemented, verified |
+| Cross-note contradiction detection with evidence | `detectContradictions()` | implemented, verified |
+| Intelligence exposed on the graph payload | `GET /api/graph` (`intelligence`, `contradictions`, `proposedEdges`) | implemented, verified |
+| AI run ledger (`ai_runs`) for every model call | `src/server/core/db.ts` | implemented, verified |
+
+## 2. Watcher — no API call involved
+
+A note was written **directly to disk** (`data/workspace/notes/watcher-live-test.md`, sentinel
+`JV-PROBE-001`) with no HTTP request to the backend.
+
+| Step | Observed |
+|---|---|
+| Detection latency | 1 s (debounce 600 ms) |
+| `/api/watch/status` | `eventsSeen: 1`, queue `done: 1`, `lastError: null` |
+| Resulting note | `note-c2cc1221b2af045d`, title *Watcher Live Probe* |
+| Later reconciliation scan | `scanned 111, unchanged 111, enqueued 0, errors []`, 14 ms |
+
+Full filesystem lifecycle, again purely on disk:
+
+| Action | Note visible via `GET /api/notes` | Watcher |
+|---|---|---|
+| baseline | 0 matching | `eventsSeen 10`, `failed 0` |
+| create | 1 — *FS Lifecycle Probe* | `eventsSeen 11`, `done 6` |
+| modify (body rewritten, 7.3 → 7.9 km) | 1 (same note, new hash) | indexed |
+| rename (`…-probe.md` → `…-probe-renamed.md`) | 1 (no duplicate) | `eventsSeen 18`, `done 8` |
+| delete | 0 | `eventsSeen 19`, `done 9`, `lastError: null` |
+
+No probe file was left on disk, and the five pre-existing notes were never touched.
+
+## 3. Analysis → validation, on real Nemotron
+
+`POST /api/intelligence/process` on `note-c2cc1221b2af045d` → **VALIDATED in 14.1 s**,
+confidence 0.95, 4 facts, 4 concepts, 3 source references, 1 relationship
+(*Project Atlas Specification*), with one entity correction recorded (`organisation` → `project`).
+
+Ledger rows for that run: `analysis OK 3448 ms out=385`, `validation OK 10624 ms out=1178`.
+
+### 3.1 Four real defects found and fixed
+
+1. **EMPTY_COMPLETION.** With the default reasoning effort the model spent 5 642 characters of
+   reasoning and returned `finish_reason=length` with no content after 44 s. Measured effort
+   directly against the provider:
+
+   | `reasoning_effort` | Latency | JSON |
+   |---|---|---|
+   | `none` | 2.9 s | valid |
+   | `low` | 19.7 s | valid |
+   | `medium` | 24.2 s | valid |
+   | default | 15.0 s | valid |
+
+   Fix: per-stage effort (`analysis: none`, `validation: low`, `contradiction: none`),
+   `JARVIS_NIM_TIMEOUT_MS=180000`, 2 200/1 600-token budgets, one retry at a larger budget.
+2. **Empty analysis.** The original prompt produced no concepts, entities, facts or
+   relationships; the validator then rejected the note for a missing relationship. The prompt now
+   carries the exact JSON schema and the rule that every `[[Wikilink]]` becomes a relationship.
+3. **Over-rejection by label type.** The validator rejected *"Entity type 'organisation' for
+   Project Atlas not mentioned in note"*. Types are now corrected (`normaliseEntityType()`), and
+   corrections are recorded instead of failing the note.
+4. **`ai_runs` id collision.** A failed parse on the error path re-inserted the same `id`,
+   raising `UNIQUE constraint failed: ai_runs.id`, which aborted the whole contradiction group and
+   rendered `latencyMs` as `Nonems`. The provider outcome is now recorded before parsing, a parse
+   failure is its own `UNPARSABLE` row with a distinct id, and the insert is `INSERT OR REPLACE`.
+
+### 3.2 Truncated JSON is now a typed failure
+
+A 1 200-token contradiction call returned `{"pairs":[{"a":"credits-0",…,"confidence":` — cut
+mid-value. `finish_reason=length` on a JSON call now raises `TRUNCATED_COMPLETION`, which retries
+once with a larger budget instead of surfacing as an unparsable blob.
+
+## 4. Contradiction detection
+
+The first two designs were wrong and were measured to be wrong:
+
+* **lexical pairing** reported *"Postgres index" ↔ "Query latency"* as a contradiction — same
+  number, different subject;
+* **claim-snippet adjudication** reported 2.4 km vs 480 km (a rift's *sediment thickness* vs its
+  *length*), 42 000 vs 6 000 credits (a budget vs a risk-register *variance*) and 4 ms vs 11 ms
+  (two columns of one latency table).
+
+What is implemented now:
+
+1. deterministic pairing — notes that carry a value in the same unit (`credits`, `km`, `%`, `ms`),
+   ranked by shared wording, five pairs per unit, excluded when both notes carry the identical
+   value set, tolerances (`±0.2 km`) never counted as claims;
+2. Nemotron reads **both full notes** (1 600 chars each) and returns kind, quantity, and the two
+   literal values it is judging;
+3. verification, not trust — each reported value must appear **with that unit** in the note it is
+   attributed to, the values must differ, and a verdict whose own explanation calls one side a
+   variance/contingency/reserve/table column is downgraded to `DIFFERENT_CONTEXT`;
+4. one record per distinct conflicting value pair, so notes that merely quote the dispute do not
+   multiply records.
+
+Result on the 111-note corpus (`POST /api/intelligence/contradictions/scan`):
+
+```
+candidates 25 · recorded 2 · adjudicated 14 in ~15 s
+```
+
+| # | Kind | Note A | Note B | Values | Conf. |
+|---|---|---|---|---|---|
+| 1 | CONTRADICTION | Project Atlas Specification | Stakeholder Sync: Atlas Kickoff | 42 000 vs 48 000 credits | 0.99 |
+| 2 | CONTRADICTION | Plate Tectonics of the Kestrel Rift | Field Notes: Kestrel Rift Survey | 2.4 vs 3.1 km (sediment thickness, site K-7) | 1.00 |
+
+Both are the conflicts the corpus was built to contain, both notes are preserved, and a second
+scan records **0** new rows (`adjudicated 14`, `total records 2`) — the scan is idempotent.
+Verdicts on the remaining pairs were `DIFFERENT_CONTEXT` (8), `NOT_CONTRADICTORY` (2) and
+`CONTRADICTION(unverified)` (4) — the last group being numbers the model could not tie back to the
+note text, which are therefore not stored.
+
+## 5. Graph integration
+
+`GET /api/graph` → `111 nodes / 271 edges`, `truncated false`, plus:
+
+* `contradictions`: the 2 records above, each naming both notes and both claims;
+* `proposedEdges`: 0 — correct, because validated relationships are promoted to real edges and
+  only unvalidated ones are proposals; the single analysed note is `VALIDATED`;
+* every node carries `intelligence: { status, confidence, subject, analysedAt }` when analysed
+  (1 node here: *Watcher Live Probe*, `VALIDATED`, 0.95).
+
+## 6. Regression baseline
+
+| Check | Result |
+|---|---|
+| `npx tsc --noEmit` | clean |
+| `npm run build` | clean |
+| `npx vitest run` | **132/132** tests, 17 files |
+| `python3 scripts/validation-dataset/verify.py` | **19/19** checks, 5 pre-existing notes byte-for-byte unchanged |
+| `POST /api/watch/scan` | 111 scanned, 111 unchanged, 0 errors, 14 ms |
+| Contradiction scan, second run | 0 recorded (idempotent) |
+
+## 7. Not verified in this sandbox (and why)
+
+| Item | Why | What verifies it |
+|---|---|---|
+| Gemini Live **audio** round-trip | no microphone or speaker in the sandbox | a session on the owner's Windows machine |
+| Windows desktop adapters | Linux host — they report `UNSUPPORTED` | `npm run verify:*` on `C:\Users\thenu\Jarvis 5.0.1` |
+| GPU frame rate | software WebGL (11–19 fps) | the same page with a real GPU |
+
+Gemini Live **text** connectivity *is* verified from here: `gemini-3.8-live` + `Charon`,
+`setupComplete`, *"Ready."*, 36 963 bytes of `audio/pcm;rate=24000` received, close code 1000,
+1 074 ms.
+
+## 8. Key handling
+
+Both provider keys are held only in the runtime vault / environment. They are not written to
+tracked files, logs or this report, `data/` is gitignored, and **both keys must be revoked by the
+owner now that verification is complete**.

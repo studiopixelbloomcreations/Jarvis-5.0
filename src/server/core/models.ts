@@ -29,7 +29,7 @@ export interface TextCallOptions {
    * Provider-level reasoning control (NVIDIA NIM `reasoning_effort`). Omitted
    * when the configured value is empty so the provider default applies.
    */
-  reasoningEffort?: 'none' | 'medium' | 'high' | '';
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high' | '';
   /** Set when the failure should not be retried automatically. */
   noRetry?: boolean;
 }
@@ -62,12 +62,23 @@ export interface TextCallResult {
   latencyMs: number;
   tokensIn?: number;
   tokensOut?: number;
+  /** Tokens the provider spent on hidden reasoning before producing `text`, when reported. */
+  reasoningChars?: number;
+  finishReason?: string;
 }
 
 export class ProviderUnavailableError extends Error {
   constructor(
     message: string,
-    readonly blockerCode: 'CREDENTIAL_MISSING' | 'PROVIDER_UNREACHABLE' | 'RATE_LIMITED' | 'DEPENDENCY_MISSING',
+    readonly blockerCode:
+      | 'CREDENTIAL_MISSING'
+      | 'PROVIDER_UNREACHABLE'
+      | 'RATE_LIMITED'
+      | 'DEPENDENCY_MISSING'
+      | 'AUTHENTICATION_FAILED'
+      | 'MODEL_UNAVAILABLE'
+      | 'EMPTY_COMPLETION'
+      | 'TRUNCATED_COMPLETION',
     readonly requiredAction?: string
   ) {
     super(message);
@@ -75,6 +86,7 @@ export class ProviderUnavailableError extends Error {
 }
 
 const PLACEHOLDER = /^SET_/;
+const LIVE_PROFILE_ID = 'gemini.live';
 
 /** Simple per-profile concurrency guard plus a small circuit breaker. */
 class Limiter {
@@ -160,6 +172,17 @@ export class ModelGateway {
   }
 
   /** Metadata-only health check: reads the provider's model list, which is not billed. */
+  /**
+   * Gemini Live cannot be health-checked with a model catalogue: Live models are absent from
+   * `/v1beta/models`. The voice service installs a real handshake probe here, and it becomes the
+   * authoritative check for the Live profile.
+   */
+  private liveProbe: (() => Promise<{ ok: boolean; state: string; detail: string; latencyMs: number }>) | null = null;
+
+  setLiveProbe(fn: () => Promise<{ ok: boolean; state: string; detail: string; latencyMs: number }>): void {
+    this.liveProbe = fn;
+  }
+
   async healthCheck(profileId: string): Promise<{ health: ProviderStatus['health']; detail: string; checkedAt: string }> {
     const profile = this.profile(profileId);
     const checkedAt = new Date().toISOString();
@@ -169,6 +192,12 @@ export class ModelGateway {
       return { health: 'CONFIGURATION_REQUIRED', detail: missing, checkedAt };
     }
     const key = this.vault.resolve(profile.credentialRef)!;
+    if (profileId === LIVE_PROFILE_ID && this.liveProbe) {
+      const probe = await this.liveProbe();
+      const health = (probe.state === 'HEALTHY' ? 'HEALTHY' : probe.state) as ProviderStatus['health'];
+      this.db.setModelHealth(profileId, health);
+      return { health, detail: probe.detail, checkedAt };
+    }
     try {
       if (profile.endpointType === 'NVIDIA_NIM') {
         const res = await fetch(`${profile.baseUrl ?? 'https://integrate.api.nvidia.com/v1'}/models`, {
@@ -255,6 +284,14 @@ export class ModelGateway {
           this.recordFailure(profile.profileId);
           throw new ProviderUnavailableError('Provider rate limit reached.', 'RATE_LIMITED', 'Reduce concurrency or wait for the quota window.');
         }
+        if (res.status === 401 || res.status === 403) {
+          this.recordFailure(profile.profileId);
+          throw new ProviderUnavailableError(`NIM rejected the credential (HTTP ${res.status}).`, 'AUTHENTICATION_FAILED', 'Replace the NVIDIA credential in Settings → Models.');
+        }
+        if (res.status === 404) {
+          this.recordFailure(profile.profileId);
+          throw new ProviderUnavailableError(`NIM does not offer "${profile.modelId}" (HTTP 404).`, 'MODEL_UNAVAILABLE', 'Set an exact model id from the provider catalogue.');
+        }
         if (!res.ok) {
           this.recordFailure(profile.profileId);
           const bodyText = redact(await res.text()).slice(0, 400);
@@ -262,18 +299,50 @@ export class ModelGateway {
         }
         const json = (await res.json()) as {
           model?: string;
-          choices?: Array<{ message?: { content?: string } }>;
+          choices?: Array<{ message?: { content?: string | null; reasoning_content?: string | null }; finish_reason?: string }>;
           usage?: { prompt_tokens?: number; completion_tokens?: number };
         };
+        const choice = json.choices?.[0];
+        const text = choice?.message?.content ?? '';
+        const reasoning = choice?.message?.reasoning_content ?? '';
+        const finishReason = choice?.finish_reason;
+        /**
+         * A reasoning model can spend its whole budget on hidden reasoning and return
+         * `content: null` with `finish_reason: "length"`. Returning "" here made an empty
+         * analysis look like a successful one; it is a hard failure with an actionable cause.
+         */
+        if (text.trim().length === 0) {
+          this.recordFailure(profile.profileId);
+          throw new ProviderUnavailableError(
+            `EMPTY_COMPLETION from ${profile.modelId}: finish_reason=${finishReason ?? 'unknown'}, ` +
+              `${reasoning.length} chars of reasoning were produced but no answer text.`,
+            'EMPTY_COMPLETION',
+            `This model reasons before answering. Raise max_tokens (currently ${options.maxTokens ?? 900}) or lower the reasoning effort for this profile.`
+          );
+        }
+        if (finishReason === 'length' && options.json) {
+          /**
+           * Truncated JSON is unusable: the object is incomplete. Reporting it as a truncation lets
+           * the caller retry with a bigger budget instead of failing the whole task.
+           */
+          this.recordSuccess(profile.profileId);
+          throw new ProviderUnavailableError(
+            `TRUNCATED_COMPLETION from ${profile.modelId}: finish_reason=length after ${text.length} chars of JSON.`,
+            'TRUNCATED_COMPLETION',
+            `Raise max_tokens (currently ${options.maxTokens ?? 900}) for this call.`
+          );
+        }
         this.recordSuccess(profile.profileId);
         return {
-          text: json.choices?.[0]?.message?.content ?? '',
+          text,
           modelId: json.model ?? profile.modelId,
           requestedModelId: profile.modelId,
           provider: 'NVIDIA_NIM',
           latencyMs: Date.now() - started,
           tokensIn: json.usage?.prompt_tokens,
-          tokensOut: json.usage?.completion_tokens
+          tokensOut: json.usage?.completion_tokens,
+          reasoningChars: reasoning.length,
+          finishReason
         };
       }
       const res = await fetch(`${profile.baseUrl ?? 'https://generativelanguage.googleapis.com'}/v1beta/models/${encodeURIComponent(profile.modelId.replace(/^models\//, ''))}:generateContent?key=${encodeURIComponent(key)}`, {

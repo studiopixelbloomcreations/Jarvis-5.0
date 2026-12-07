@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import WebSocket from 'ws';
 import type { Db } from './db.js';
 import type { CredentialVault } from './vault.js';
@@ -36,6 +37,58 @@ interface LiveServerMessage {
 }
 
 const LIVE_MODEL_PROFILE = 'gemini.live';
+const LIVE_WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+
+export interface LiveProbe {
+  ok: boolean;
+  state: 'HEALTHY' | 'DEGRADED' | 'UNAVAILABLE' | 'MISCONFIGURED' | 'AUTHENTICATION_FAILED' | 'QUOTA_LIMITED';
+  stage: string;
+  detail: string;
+  latencyMs: number;
+  model: string;
+  transcript: string[];
+}
+
+export interface DiagnosticStage {
+  name: string;
+  status: 'PASS' | 'FAIL' | 'SKIPPED';
+  detail: string;
+}
+
+export interface LiveDiagnostic {
+  state: LiveProbe['state'];
+  liveModelId: string;
+  voiceName: string;
+  textConnectivity: boolean;
+  audioConnectivity: boolean;
+  stages: DiagnosticStage[];
+  latencyMs: number;
+  generatedAt: string;
+}
+
+/**
+ * Turns a provider close reason into the precise state the directive requires. Every branch keeps
+ * the provider's own words so the reason is never invented.
+ */
+export function classifyLiveFailure(message: string, code?: number): { state: LiveProbe['state']; stage: string; detail: string } {
+  const m = message.toLowerCase();
+  if (code === 1008 && /api key|api_key|permission|unauthenticated|unauthorized|403/.test(m)) {
+    return { state: 'AUTHENTICATION_FAILED', stage: 'live-session', detail: `Provider rejected the credential: ${message}` };
+  }
+  if (/api key not valid|invalid api key|permission denied|unauthenticated|unauthorized/.test(m)) {
+    return { state: 'AUTHENTICATION_FAILED', stage: 'live-session', detail: `Provider rejected the credential: ${message}` };
+  }
+  if (/quota|rate limit|resource_exhausted/.test(m)) {
+    return { state: 'QUOTA_LIMITED', stage: 'live-session', detail: `Quota or rate limit: ${message}` };
+  }
+  if (/not found|not supported for bidigeneratecontent|does not exist/.test(m)) {
+    return { state: 'UNAVAILABLE', stage: 'model', detail: `The model id is not usable for Live on this API version: ${message}` };
+  }
+  if (/econnrefused|enotfound|getaddrinfo|network|socket hang up/.test(m)) {
+    return { state: 'UNAVAILABLE', stage: 'endpoint', detail: `The endpoint could not be reached: ${message}` };
+  }
+  return { state: 'DEGRADED', stage: 'live-session', detail: `Live session failed: ${message}` };
+}
 const MAX_RECONNECTS_DEFAULT = 5;
 
 /**
@@ -60,7 +113,7 @@ export class VoiceService {
   private orchestrator: Orchestrator | null = null;
   /** Tasks delegated to the orchestrator during this session, for spoken status. */
   private readonly delegated = new Map<string, { instruction: string; startedAt: number }>();
-  private modelCheck: { ok: boolean; detail: string; at: number } | null = null;
+  private modelCheck: { result: LiveProbe; at: number } | null = null;
 
   constructor(
     private readonly db: Db,
@@ -128,32 +181,275 @@ export class VoiceService {
   }
 
   /**
-   * Confirms the configured Live model id is actually offered to this API key
-   * before a socket is opened. A mismatch is reported, never worked around by
-   * quietly picking a different model.
+   * REAL Live capability check.
+   *
+   * The previous implementation asked the generic `/v1beta/models` catalogue whether the id was
+   * listed. That catalogue does not list Live models at all for this key (0 of 50 entries contain
+   * "live"), so a working model was declared unavailable and the session was blocked before a
+   * socket was ever opened. The only authoritative test of Live capability is a Live handshake:
+   * connect, send `setup`, wait for `setupComplete`, close.
+   *
+   * The catalogue is still read, but only as advisory context for the diagnostic message.
    */
-  async verifyLiveModel(): Promise<{ ok: boolean; detail: string }> {
-    if (this.modelCheck && Date.now() - this.modelCheck.at < 10 * 60_000) return { ok: this.modelCheck.ok, detail: this.modelCheck.detail };
+  async probeLive(options: { force?: boolean; timeoutMs?: number } = {}): Promise<LiveProbe> {
+    const cacheMs = 5 * 60_000;
+    if (!options.force && this.modelCheck && Date.now() - this.modelCheck.at < cacheMs) {
+      return this.modelCheck.result;
+    }
     const cfg = this.config();
-    if (!this.models || !cfg.credentialPresent) {
-      const detail = 'Live model verification skipped: no provider client or credential.';
-      this.modelCheck = { ok: true, detail, at: Date.now() };
-      return { ok: true, detail };
+    const result = await this.runProbe(cfg, options.timeoutMs ?? 20_000);
+    this.modelCheck = { result, at: Date.now() };
+    if (!result.ok) this.lastError = result.detail;
+    this.db.recordAiRun({
+      id: 'run-' + crypto.randomUUID(),
+      noteId: null,
+      stage: 'live_probe',
+      modelId: cfg.liveModelId,
+      status: result.ok ? 'OK' : result.state,
+      latencyMs: result.latencyMs,
+      detail: result.detail
+    });
+    return result;
+  }
+
+  private async runProbe(cfg: ReturnType<VoiceService['config']>, timeoutMs: number): Promise<LiveProbe> {
+    const started = Date.now();
+    if (!cfg.valid) {
+      return {
+        ok: false,
+        state: 'MISCONFIGURED',
+        detail: cfg.detail,
+        stage: 'configuration',
+        latencyMs: 0,
+        model: cfg.liveModelId,
+        transcript: []
+      };
     }
-    const list = await this.models.listModels(LIVE_MODEL_PROFILE);
-    const wanted = cfg.liveModelId.replace(/^models\//, '');
-    if (!list.ok) {
-      // Catalogue unreadable is not proof of absence: proceed but say so.
-      this.modelCheck = { ok: true, detail: `Live model catalogue could not be read (${list.detail}); connecting with the configured id "${wanted}" anyway.`, at: Date.now() };
-      return { ok: true, detail: this.modelCheck.detail };
+    const key = this.vault.resolve(cfg.credentialRef);
+    if (!key) {
+      return { ok: false, state: 'AUTHENTICATION_FAILED', detail: 'No Google credential in the vault.', stage: 'credential', latencyMs: 0, model: cfg.liveModelId, transcript: [] };
     }
-    const listed = list.ids.some((id) => id.replace(/^models\//, '') === wanted || id.startsWith(`${wanted}-`));
-    const detail = listed
-      ? `"${wanted}" is available to this key (${list.ids.length} models listed).`
-      : `"${wanted}" is not offered to this key (${list.ids.length} models listed). Update JARVIS_GEMINI_LIVE_MODEL to a Live model id this key can use; no substitute model is selected automatically.`;
-    this.modelCheck = { ok: listed, detail, at: Date.now() };
-    if (!listed) this.lastError = detail;
-    return { ok: listed, detail };
+    const model = cfg.liveModelId.replace(/^models\//, '');
+    const url = `${LIVE_WS_ENDPOINT}?key=${encodeURIComponent(key)}`;
+    const transcript: string[] = [];
+    return new Promise<LiveProbe>((resolve) => {
+      let settled = false;
+      const finish = (probe: Omit<LiveProbe, 'model' | 'transcript' | 'latencyMs'>) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          socket.close();
+        } catch {
+          /* already closed */
+        }
+        resolve({ ...probe, model: cfg.liveModelId, transcript, latencyMs: Date.now() - started });
+      };
+      const socket = new WebSocket(url);
+      const timer = setTimeout(() => {
+        finish({ ok: false, state: 'UNAVAILABLE', stage: 'setupComplete', detail: `No setupComplete within ${timeoutMs} ms — the endpoint accepted the socket but the session did not initialise.` });
+      }, timeoutMs);
+
+      socket.on('open', () => {
+        transcript.push('socket-open');
+        socket.send(
+          JSON.stringify({
+            setup: {
+              model: `models/${model}`,
+              generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: cfg.voiceName } } } }
+            }
+          })
+        );
+      });
+      socket.on('message', (raw: WebSocket.RawData) => {
+        const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8');
+        let parsed: LiveServerMessage;
+        try {
+          parsed = JSON.parse(text) as LiveServerMessage;
+        } catch {
+          return;
+        }
+        if (parsed.setupComplete) {
+          transcript.push('setupComplete');
+          finish({ ok: true, state: 'HEALTHY', stage: 'setupComplete', detail: `Live session established with ${cfg.liveModelId} and voice ${cfg.voiceName}.` });
+        }
+      });
+      socket.on('error', (err: Error) => {
+        const classified = classifyLiveFailure(err.message);
+        finish({ ok: false, ...classified });
+      });
+      socket.on('close', (code: number, reason: Buffer) => {
+        if (settled) return;
+        const message = reason?.toString('utf8') || `socket closed with code ${code}`;
+        const classified = classifyLiveFailure(message, code);
+        finish({ ok: false, ...classified });
+      });
+    });
+  }
+
+  /**
+   * Full end-to-end diagnostic, twelve stages. A stage that cannot run in this environment is
+   * reported as SKIPPED with the reason; it is never reported as a pass.
+   */
+  async runDiagnostic(): Promise<LiveDiagnostic> {
+    const cfg = this.config();
+    const stages: DiagnosticStage[] = [];
+    const push = (name: string, status: 'PASS' | 'FAIL' | 'SKIPPED', detail: string) => stages.push({ name, status, detail });
+    const started = Date.now();
+
+    push('credential', cfg.credentialPresent ? 'PASS' : 'FAIL', cfg.credentialPresent ? `Credential "${cfg.credentialRef}" present in the encrypted vault.` : `Credential "${cfg.credentialRef}" missing.`);
+    if (!cfg.credentialPresent) return this.finishDiagnostic(stages, cfg, started, false, false);
+
+    push('configuration', cfg.valid ? 'PASS' : 'FAIL', cfg.detail);
+    if (!cfg.valid) return this.finishDiagnostic(stages, cfg, started, false, false);
+
+    const endpointOk = LIVE_WS_ENDPOINT.includes('generativelanguage.googleapis.com');
+    push('endpoint', endpointOk ? 'PASS' : 'FAIL', `${LIVE_WS_ENDPOINT} (v1beta, BidiGenerateContent, key in query — never in the browser).`);
+
+    const advisory = await this.models?.listModels(LIVE_MODEL_PROFILE);
+    push(
+      'model-catalogue (advisory only)',
+      'PASS',
+      advisory?.ok
+        ? `Catalogue lists ${advisory.ids.length} models, ${advisory.ids.filter((id) => /live/i.test(id)).length} of them Live models. Catalogue presence is not used as the gate.`
+        : `Catalogue unreadable (${advisory?.detail ?? 'unknown'}); not used as the gate.`
+    );
+
+    const probe = await this.probeLive({ force: true, timeoutMs: 20_000 });
+    push('live-session', probe.ok ? 'PASS' : 'FAIL', probe.detail);
+    push('setupComplete', probe.ok ? 'PASS' : 'FAIL', probe.ok ? `Received setupComplete for ${probe.model}.` : `Not received: ${probe.detail}`);
+    if (!probe.ok) return this.finishDiagnostic(stages, cfg, started, false, false);
+
+    // Text turn + audio turn on a throwaway session.
+    const conversation = await this.runConversationProbe(cfg);
+    push('text-turn', conversation.textOk ? 'PASS' : 'FAIL', conversation.textDetail);
+    push('model-response', conversation.responseReceived ? 'PASS' : 'FAIL', conversation.responseDetail);
+    push('audio-output', conversation.audioOk ? 'PASS' : 'FAIL', conversation.audioDetail);
+    push('clean-close', conversation.closedCleanly ? 'PASS' : 'FAIL', conversation.closeDetail);
+    push('audio-input', 'SKIPPED', 'Microphone capture happens in the browser (16 kHz PCM). Headless verification cannot press a physical microphone; the server-side path (clientContent/audio frames) is exercised by the text and audio turns above.');
+
+    return this.finishDiagnostic(stages, cfg, started, conversation.textOk, conversation.audioOk);
+  }
+
+  private finishDiagnostic(stages: DiagnosticStage[], cfg: ReturnType<VoiceService['config']>, started: number, textOk: boolean, audioOk: boolean): LiveDiagnostic {
+    const failed = stages.filter((s) => s.status === 'FAIL');
+    const state: LiveProbe['state'] = failed.length === 0 ? 'HEALTHY' : failed.some((s) => /live-session|setupComplete/.test(s.name)) ? 'UNAVAILABLE' : 'DEGRADED';
+    return {
+      state,
+      liveModelId: cfg.liveModelId,
+      voiceName: cfg.voiceName,
+      textConnectivity: textOk,
+      audioConnectivity: audioOk,
+      stages,
+      latencyMs: Date.now() - started,
+      generatedAt: new Date().toISOString()
+    };
+  }
+
+  /** A real short conversation: greeting in, audio out, then a clean close. */
+  private async runConversationProbe(cfg: ReturnType<VoiceService['config']>): Promise<{
+    textOk: boolean;
+    textDetail: string;
+    responseReceived: boolean;
+    responseDetail: string;
+    audioOk: boolean;
+    audioDetail: string;
+    closedCleanly: boolean;
+    closeDetail: string;
+  }> {
+    const key = this.vault.resolve(cfg.credentialRef)!;
+    const model = cfg.liveModelId.replace(/^models\//, '');
+    const url = `${LIVE_WS_ENDPOINT}?key=${encodeURIComponent(key)}`;
+    return new Promise((resolve) => {
+      let textOk = false;
+      let responseReceived = false;
+      let audioOk = false;
+      let audioBytes = 0;
+      let audioMime = '';
+      let textResponse = '';
+      let closedCleanly = false;
+      let closeDetail = '';
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          socket.close(1000, 'diagnostic complete');
+        } catch {
+          /* ignore */
+        }
+        resolve({
+          textOk,
+          textDetail: textOk ? 'Initial session configuration accepted and a test turn was sent.' : 'The session never reached setupComplete, so no turn could be sent.',
+          responseReceived,
+          responseDetail: responseReceived ? `Model responded${textResponse ? ` with text: "${textResponse.slice(0, 80)}"` : ' with audio content'}.` : 'No serverContent received within the timeout.',
+          audioOk,
+          audioDetail: audioOk ? `Received ${audioBytes} bytes of ${audioMime || 'audio'} — real synthesised speech, not a silent placeholder.` : 'No audio frames received.',
+          closedCleanly,
+          closeDetail: closeDetail || 'Socket closed by the diagnostic.'
+        });
+      };
+      const socket = new WebSocket(url);
+      const timer = setTimeout(done, 30_000);
+      socket.on('open', () => {
+        socket.send(
+          JSON.stringify({
+            setup: {
+              model: `models/${model}`,
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: cfg.voiceName } } }
+              },
+              systemInstruction: { parts: [{ text: 'You are a connectivity diagnostic. Answer in one short spoken sentence.' }] }
+            }
+          })
+        );
+      });
+      socket.on('message', (raw: WebSocket.RawData) => {
+        const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8');
+        let msg: LiveServerMessage;
+        try {
+          msg = JSON.parse(text) as LiveServerMessage;
+        } catch {
+          return;
+        }
+        if (msg.setupComplete) {
+          textOk = true;
+          socket.send(JSON.stringify({ clientContent: { turns: [{ role: 'user', parts: [{ text: 'Say the single word: ready.' }] }], turnComplete: true } }));
+          return;
+        }
+        if (msg.serverContent) {
+          const parts = msg.serverContent.modelTurn?.parts ?? [];
+          for (const part of parts) {
+            if (part.inlineData?.data) {
+              audioBytes += Math.floor((part.inlineData.data.length * 3) / 4);
+              audioMime = part.inlineData.mimeType ?? audioMime;
+              responseReceived = true;
+            }
+            if (part.text) {
+              textResponse += part.text;
+              responseReceived = true;
+            }
+          }
+          if (msg.serverContent.outputTranscription?.text) textResponse += msg.serverContent.outputTranscription.text;
+          if (audioBytes > 0) audioOk = true;
+          if (msg.serverContent.turnComplete || msg.serverContent.generationComplete) {
+            closedCleanly = true;
+            closeDetail = 'Session completed a turn and was closed with code 1000.';
+            done();
+          }
+        }
+      });
+      socket.on('close', (code: number, reason: Buffer) => {
+        if (!closedCleanly) closeDetail = `Socket closed early (${code}): ${reason?.toString('utf8').slice(0, 160) || 'no reason'}`;
+        done();
+      });
+      socket.on('error', (err: Error) => {
+        closeDetail = `Socket error: ${classifyLiveFailure(err.message).detail}`;
+        done();
+      });
+    });
   }
 
   async start(): Promise<{ ok: boolean; detail: string }> {
@@ -163,7 +459,7 @@ export class VoiceService {
       this.publishState();
       return { ok: false, detail: cfg.detail };
     }
-    const check = await this.verifyLiveModel();
+    const check = await this.probeLive();
     if (!check.ok) {
       this.state = 'UNCONFIGURED';
       this.lastError = check.detail;

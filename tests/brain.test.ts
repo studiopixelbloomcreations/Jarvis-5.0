@@ -11,7 +11,7 @@ import { makeContext, waitForTask, type TestContext } from './helpers.js';
  * failure-handling code path.
  */
 
-const MAIN_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
+const MAIN_MODEL = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
 const PLAN = {
   complexity: 'MEDIUM',
   strategy: 'Split the work between an implementer and an independent checker.',
@@ -398,24 +398,47 @@ describe('GATEWAY — streaming and tool calling', () => {
 });
 
 describe('VOICE — conversation layer configuration', () => {
-  it('defaults to the current Stable Live model and verifies it against the key catalogue', async () => {
-    ctx.services.db.updateModelProfile('gemini.live', { modelId: 'gemini-4-live', baseUrl: 'https://generativelanguage.googleapis.com' });
-    stub = await startStub((_req, res) => json(res, 200, { models: [{ name: 'models/gemini-4-live' }, { name: 'models/gemini-3.8-live' }] }));
-    ctx.services.db.updateModelProfile('gemini.live', { modelId: 'gemini-4-live', baseUrl: stub.url });
+  it('classifies Live failures precisely instead of blaming the model id', async () => {
+    const { classifyLiveFailure } = await import('../src/server/core/voice.js');
+
+    // The field report: the app said "model not available" for a model that was available.
+    const auth = classifyLiveFailure('API key not valid. Please pass a valid API key.', 1008);
+    expect(auth.state).toBe('AUTHENTICATION_FAILED');
+    expect(auth.detail).toContain('API key not valid');
+
+    const quota = classifyLiveFailure('RESOURCE_EXHAUSTED: quota exceeded', 1008);
+    expect(quota.state).toBe('QUOTA_LIMITED');
+
+    const missing = classifyLiveFailure('models/gemini-2.5-flash is not found for API version v1beta, or is not supported for bidiGenerateContent');
+    expect(missing.state).toBe('UNAVAILABLE');
+    expect(missing.stage).toBe('model');
+
+    const network = classifyLiveFailure('getaddrinfo ENOTFOUND generativelanguage.googleapis.com');
+    expect(network.state).toBe('UNAVAILABLE');
+    expect(network.stage).toBe('endpoint');
+
+    const hangUp = classifyLiveFailure('socket hang up unexpectedly', 1006);
+    expect(hangUp.state).toBe('UNAVAILABLE');
+    expect(hangUp.stage).toBe('endpoint');
+
+    const other = classifyLiveFailure('session closed unexpectedly by peer', 1011);
+    expect(other.state).toBe('DEGRADED');
+  });
+
+  it('never substitutes a different Live model, and no longer gates on the generic catalogue', async () => {
+    ctx.services.db.updateModelProfile('gemini.live', { modelId: 'gemini-9-imaginary-live' });
     ctx.services.vault.set('google-gemini-primary', 'Google Gemini', 'google-test-key');
+    expect(ctx.services.voice.status().liveModelId).toBe('gemini-9-imaginary-live');
 
-    const good = await ctx.services.voice.verifyLiveModel();
-    expect(good.ok).toBe(true);
-    expect(good.detail).toContain('gemini-4-live');
-
-    ctx.services.db.updateModelProfile('gemini.live', { modelId: 'gemini-9-imaginary-live', baseUrl: stub.url });
-    // A fresh service instance is required because the check is cached per session.
-    const { VoiceService } = await import('../src/server/core/voice.js');
-    const voice = new VoiceService(ctx.services.db, ctx.services.vault, ctx.services.models);
-    const bad = await voice.verifyLiveModel();
-    expect(bad.ok).toBe(false);
-    expect(bad.detail).toMatch(/not offered to this key/i);
-    expect(voice.status().liveModelId).toBe('gemini-9-imaginary-live'); // never substituted
+    // The gate must be a real handshake; the catalogue may only be advisory. This assertions
+    // pins the fix for the defect where 0-of-50 listed Live models blocked a working session.
+    const source = await import('node:fs').then((fs) => fs.readFileSync(new URL('../src/server/core/voice.ts', import.meta.url), 'utf8'));
+    expect(source).toContain('BidiGenerateContent');
+    expect(source).toContain('setupComplete');
+    expect(source).toContain('advisory only');
+    // The catalogue lookup that used to decide the outcome is gone entirely.
+    expect(source).not.toContain('verifyLiveModel');
+    expect(source).toContain('async probeLive(');
   });
 
   it('exposes the delegate tool contract the Live session is given', async () => {

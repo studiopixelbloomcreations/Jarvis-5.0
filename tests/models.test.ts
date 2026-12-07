@@ -101,19 +101,43 @@ describe('MODELS — provider health, credential handling and bounded calls', ()
     expect(result.detail).not.toContain('nvapi-test-secret-value');
   });
 
-  it('validates the exact Gemini Live model id separately from the voice name (VOI-002/VOI-003)', async () => {
-    stub = await startStub((_req, res) => json(res, 200, { models: [{ name: 'models/gemini-2.0-flash-live-001', supportedGenerationMethods: ['bidiGenerateContent'] }] }));
+  it('health-checks the Live profile with a real handshake, never with the model catalogue (VOI-002/003)', async () => {
+    // The shipped defect: the generic catalogue lists no Live models for this key, so a healthy
+    // session was reported as broken. The catalogue must now be irrelevant to the verdict.
+    stub = await startStub((_req, res) => json(res, 200, { models: [] }));
     ctx.services.vault.set('google-gemini-primary', 'Google', 'google-test-key');
-    ctx.services.db.updateModelProfile('gemini.live', { modelId: 'gemini-2.0-flash-live-001', baseUrl: stub.url });
+    ctx.services.db.updateModelProfile('gemini.live', { modelId: 'gemini-3.8-live', baseUrl: stub.url });
+
+    ctx.services.models.setLiveProbe(async () => ({ ok: true, state: 'HEALTHY', detail: 'Live session established.', latencyMs: 42 }));
     const ok = await ctx.services.models.healthCheck('gemini.live');
     expect(ok.health).toBe('HEALTHY');
+    expect(ok.detail).toContain('Live session established');
 
-    ctx.services.db.updateModelProfile('gemini.live', { modelId: 'gemini-9-imaginary-live' });
-    const wrong = await ctx.services.models.healthCheck('gemini.live');
-    expect(wrong.health).toBe('DEGRADED');
-    expect(wrong.detail).toMatch(/not available to this key/i);
+    ctx.services.models.setLiveProbe(async () => ({ ok: false, state: 'AUTHENTICATION_FAILED', detail: 'API key not valid.', latencyMs: 12 }));
+    const bad = await ctx.services.models.healthCheck('gemini.live');
+    expect(bad.health).toBe('AUTHENTICATION_FAILED');
+    expect(bad.detail).toContain('API key not valid');
+
+    ctx.services.models.setLiveProbe(async () => ({ ok: false, state: 'QUOTA_LIMITED', detail: 'quota exceeded', latencyMs: 9 }));
+    const quota = await ctx.services.models.healthCheck('gemini.live');
+    expect(quota.health).toBe('QUOTA_LIMITED');
+
     // The voice name is a separate setting and is untouched by model health.
     expect(ctx.services.db.getSetting('voice.voiceName') ?? 'Charon').toBe('Charon');
+  });
+
+  it('never reports HEALTHY for an empty reasoning completion (EMPTY_COMPLETION)', async () => {
+    stub = await startStub((_req, res) =>
+      json(res, 200, {
+        model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        choices: [{ message: { content: null, reasoning_content: 'thinking...' }, finish_reason: 'length' }]
+      })
+    );
+    ctx.services.vault.set('nvidia-nim-primary', 'NVIDIA', 'nvapi-test-secret-value');
+    const profileId = seedProfile({ modelId: 'nvidia/nemotron-3.5-lightning-30b-a3b', baseUrl: stub.url });
+    await expect(ctx.services.models.complete({ profileId, system: 's', messages: [{ role: 'user', content: 'hi' }] })).rejects.toMatchObject({
+      blockerCode: 'EMPTY_COMPLETION'
+    });
   });
 
   it('refuses a completion when the credential is missing, with the exact remediation', async () => {

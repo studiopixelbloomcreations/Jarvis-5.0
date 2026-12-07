@@ -11,8 +11,11 @@ import { McpService } from './mcp.js';
 import { VoiceService } from './voice.js';
 import { UpdateService } from './updates.js';
 import { Orchestrator } from './orchestrator.js';
+import { WorkspaceWatcher } from './watcher.js';
+import { KnowledgeIntelligence } from './intelligence.js';
 import { ToolGateway } from '../tools/index.js';
 import type { Env } from './env.js';
+import { logger } from './logging.js';
 
 export interface Services {
   env: Env;
@@ -31,6 +34,8 @@ export interface Services {
   updates: UpdateService;
   orchestrator: Orchestrator;
   tools: ToolGateway;
+  watcher: WorkspaceWatcher;
+  intelligence: KnowledgeIntelligence;
 }
 
 export function createServices(env: Env): Services {
@@ -61,5 +66,17 @@ export function createServices(env: Env): Services {
   const orchestrator = new Orchestrator(db, env, permissions, knowledge, memory, incidents, models, tools, brain);
   // Voice is the conversation layer; it delegates real work to the orchestrator.
   voice.attachOrchestrator(orchestrator);
-  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, brain, mcp, voice, updates, orchestrator, tools };
+  // The Live model is verified with a real handshake, never with the generic catalogue.
+  models.setLiveProbe(() => voice.probeLive());
+  const intelligence = new KnowledgeIntelligence(db, env, models, knowledge);
+  // Filesystem monitoring feeds the persistent queue; queued notes become AI work.
+  const watcher = new WorkspaceWatcher(db, env, knowledge, {
+    debounceMs: env.config.knowledge.watchDebounceMs,
+    reconcileMs: env.config.knowledge.watchReconcileMs,
+    onQueued: (noteId) => {
+      if (!noteId || !intelligence.enabled()) return;
+      void intelligence.processQueue(1).catch((err) => logger.warn('queue drain failed', { error: (err as Error).message }));
+    }
+  });
+  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, brain, mcp, voice, updates, orchestrator, tools, watcher, intelligence };
 }
