@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-07T20:29:46.377Z",
+  "at": "2026-12-07T20:35:05.929Z",
   "base": "http://localhost:4173/api",
   "pass": 30,
   "fail": 0,
@@ -9,13 +9,13 @@
       "id": "S01",
       "label": "failure memory is queryable",
       "pass": true,
-      "detail": "9 record(s), stats={\"total\":9,\"unresolved\":9,\"recurring\":1,\"byCategory\":[{\"category\":\"SKILL_FAILURE\",\"count\":4},{\"category\":\"TOOL_ERROR\",\"count\":3},{\"category\":\"PERMISSION\",\"count\":1},{\"category\":\"AGENT_FAILURE\",\"count\":1}]}"
+      "detail": "14 record(s), stats={\"total\":14,\"unresolved\":14,\"recurring\":3,\"byCategory\":[{\"category\":\"SKILL_FAILURE\",\"count\":6},{\"category\":\"TOOL_ERROR\",\"count\":3},{\"category\":\"AGENT_FAILURE\",\"count\":3},{\"category\":\"PERMISSION\",\"count\":2}]}"
     },
     {
       "id": "S02",
       "label": "failures carry a root cause or explain its absence",
       "pass": true,
-      "detail": "2 annotated"
+      "detail": "5 annotated"
     },
     {
       "id": "S03",
@@ -27,7 +27,7 @@
       "id": "S04",
       "label": "recurrence is detected rather than duplicated blindly",
       "pass": true,
-      "detail": "1 recurring, 9 unresolved"
+      "detail": "3 recurring, 14 unresolved"
     },
     {
       "id": "S05",
@@ -45,13 +45,13 @@
       "id": "S07",
       "label": "an owner can create an agent",
       "pass": true,
-      "detail": "agent_9721e726-c"
+      "detail": "agent_3c44df9d-e"
     },
     {
       "id": "S08",
       "label": "a parent agent can spawn a subagent",
       "pass": true,
-      "detail": "agent_a10565f3-d"
+      "detail": "agent_f9df564b-2"
     },
     {
       "id": "S09",
@@ -69,7 +69,7 @@
       "id": "S11",
       "label": "duplicate names under the same parent are rejected",
       "pass": true,
-      "detail": "An agent named \"Coordinator 1796675378849\" already exists under that parent."
+      "detail": "An agent named \"Coordinator 1796675698305\" already exists under that parent."
     },
     {
       "id": "S12",
@@ -81,13 +81,13 @@
       "id": "S13",
       "label": "a spawned agent executes real tools",
       "pass": true,
-      "detail": "fs.write → fs.read"
+      "detail": "fs.write → fs.read → fs.read"
     },
     {
       "id": "S14",
       "label": "execution produces evidence rows",
       "pass": true,
-      "detail": "3 evidence id(s)"
+      "detail": "4 evidence id(s)"
     },
     {
       "id": "S15",
@@ -105,7 +105,7 @@
       "id": "S17",
       "label": "agent statistics count real tool calls",
       "pass": true,
-      "detail": "{\"runs\":1,\"completed\":1,\"failed\":0,\"toolCalls\":2,\"lastRunAt\":\"2026-12-07T20:29:38.890Z\",\"lastError\":null}"
+      "detail": "{\"runs\":1,\"completed\":1,\"failed\":0,\"toolCalls\":3,\"lastRunAt\":\"2026-12-07T20:34:58.347Z\",\"lastError\":null}"
     },
     {
       "id": "S18",
@@ -117,7 +117,7 @@
       "id": "S19",
       "label": "a skill is built through the lifecycle",
       "pass": true,
-      "detail": "status=VERIFIED id=skl_373dbe12-c"
+      "detail": "status=VERIFIED id=skl_f45a62ef-c"
     },
     {
       "id": "S20",
@@ -129,7 +129,7 @@
       "id": "S21",
       "label": "an unpublished skill refuses to run",
       "pass": true,
-      "detail": "Skill \"Write marker 1796675386327\" is VERIFIED; only a PUBLISHED skill may run."
+      "detail": "Skill \"Write marker 1796675705877\" is VERIFIED; only a PUBLISHED skill may run."
     },
     {
       "id": "S22",
@@ -165,7 +165,7 @@
       "id": "S27",
       "label": "recovery records are durable and queryable",
       "pass": true,
-      "detail": "0 record(s), stats={\"total\":0,\"pending\":0,\"recovered\":0,\"escalated\":0,\"failed\":0}"
+      "detail": "2 record(s), stats={\"total\":2,\"pending\":0,\"recovered\":0,\"escalated\":2,\"failed\":0}"
     },
     {
       "id": "S28",
@@ -177,13 +177,13 @@
       "id": "S29",
       "label": "every recovery reports an honest terminal state",
       "pass": true,
-      "detail": "0 in flight/terminal"
+      "detail": "2 in flight/terminal"
     },
     {
       "id": "S30",
       "label": "transparency endpoint aggregates everything",
       "pass": true,
-      "detail": "{\"f\":12,\"a\":20,\"s\":9,\"r\":0}"
+      "detail": "{\"f\":17,\"a\":20,\"s\":12,\"r\":2}"
     }
   ]
 }
