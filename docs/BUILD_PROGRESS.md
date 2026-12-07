@@ -79,3 +79,15 @@ Verified after the key was registered: `ssh -T git@github.com` → *successfully
 `npm run sync` → `pushed to …/tree/master`, remote `refs/heads/master` == local `HEAD`,
 and a fresh clone contains 10 commits / 119 files, `better-sqlite3 ^12.11.1`, `engines >=20 <27`,
 with zero runtime artefacts (`data/`, `dist/`, `node_modules/` are ignored).
+
+## December 2026 — configuration repair and functional validation
+
+* One validated configuration module (`core/config.ts`, 48 variables) with `npm run config:check`
+  (statuses CONFIGURED / DEFAULTED / OPTIONAL / SEALED / MISSING / INVALID) and `npm run doctor`.
+* Notes gained tags, front-matter identity and a full lifecycle (edit, move, delete to trash,
+  restore) with REST routes, tools and audit entries.
+* Migration `002_note_tags` applied to the live database after a verified `VACUUM INTO` backup.
+* 55-note corpus imported through the real import path: 55 inserted, 96 edges, idempotent re-import.
+* Four verification suites (knowledge, retrieval, MCP, browser) plus 107 unit/integration tests.
+* Browser verification changed from BLOCKED to VERIFIED after installing Chromium's system
+  libraries; the run is documented in `docs/VALIDATION_2026-12.md`.

@@ -33,8 +33,8 @@ double for the remote provider; nothing inside the product is mocked.
 | Gemini Live audio session, Charon voice, barge-in | BLOCKED | no Google credential; procedure in `docs/MODEL_SETUP.md` §1 |
 | Real NIM inference | CONFIGURATION REQUIRED | no `nvapi-` key; health path is verified against the stub |
 | Windows launch/clipboard/screenshot | HARDWARE LIMITED | Linux host; adapters return `PLATFORM_UNSUPPORTED` |
-| WebGL scene rendering | NOT RUN | the sandbox has no browser system libraries (`libnspr4`/`libnss3`) and no root to install them; DOM/React logic is covered in jsdom |
-| Browser E2E journey replay (Playwright) | BLOCKED | same reason; run `npx playwright test` on a machine with browser deps |
+| WebGL scene rendering | **VERIFIED (software WebGL)** | `npm run verify:browser` drives Chromium through Playwright: real canvas, real frame stats, real pointer clicks. Frame rate (11–19 fps) reflects software rasterisation, not GPU performance; see `docs/VALIDATION_2026-12.md` |
+| Browser E2E journey replay (Playwright) | **VERIFIED** | `scripts/e2e-browser.mjs`: pairing → galaxy → filter → node selection → command dock, 17/17 checks |
 | Target-PC performance | NOT RUN | must be measured on the owner's hardware; the HUD shows live fps/frame-time |
 | Clean Windows install | NOT RUN | Linux environment |
 
@@ -42,3 +42,23 @@ double for the remote provider; nothing inside the product is mocked.
 
 Every incident in `docs/INCIDENT_LEARNING.md` that reached `VERIFIED` references a test in this list.
 `promoteToVerified()` refuses without a regression test id, so the link cannot be claimed falsely.
+
+## Verification scripts added December 2026
+
+| Script | Scope | Last result |
+|---|---|---|
+| `npm run verify:knowledge` | import idempotency, search matrix, listings; `--mutate` adds edit/move/delete/restore | 30/30 (read-only), 47/47 (with `--mutate`) |
+| `npm run verify:retrieval` | four grounded-answer tasks: routing, evidence, four gates, honest method line | 28/28 |
+| `npm run verify:mcp` | registry discovery → register → connect → grant → invoke → revoke → disconnect → remove | 19/19 |
+| `npm run verify:browser` | built SPA in Chromium: rendering, filtering, selection, command dock | 17/17 |
+| `npm run test-data` | regenerates the 55-note corpus deterministically | 55 notes, 0 unresolved links |
+
+Playwright is not a runtime dependency of the app. Install it only when running the browser suite:
+
+```bash
+npm i -D playwright && npx playwright install chromium
+```
+
+On a machine that already has Chromium under `~/.cache/ms-playwright`, `PLAYWRIGHT_PATH` can point at
+an existing installation instead. Without a launchable browser the script exits with code 2 and says
+so — it never reports a pass it did not observe.
