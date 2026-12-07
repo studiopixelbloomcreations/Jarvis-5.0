@@ -95,7 +95,7 @@ Open the app and paste this token to pair this browser.
 
 Open <http://localhost:4173> and paste it. Keep the terminal open — closing it stops the service.
 
-## 4b. One command from anywhere: `jarvis`
+## 4b. One command from anywhere: `jarvis 5.0`
 
 Run the installer once (no administrator rights, nothing written to a system folder):
 
@@ -104,41 +104,65 @@ cd "C:\Users\thenu\Jarvis 5.0.1"
 powershell -ExecutionPolicy Bypass -File .\scripts\install-jarvis-command.ps1
 ```
 
-It creates `%LOCALAPPDATA%\Jarvis5\jarvis.cmd`, points it at this folder, and adds
-that folder to your **user** PATH. Open a **new** PowerShell window, then from any
-directory:
+It installs **version-explicit** commands into `%LOCALAPPDATA%\Jarvis5` and puts
+that folder first on your user PATH:
 
 | Command | What it does |
 |---|---|
-| `jarvis` | builds on first run if needed, starts the backend in the background, waits for `/api/health`, prints the owner token, opens the browser |
-| `jarvis 5.0` | exactly the same — a bare version token is ignored |
-| `jarvis status` | running or not, on which port, the configured brain model and voice model |
-| `jarvis logs` | last 60 lines of the newest server log in `data\logs\` |
-| `jarvis stop` / `jarvis restart` | stop the background process / do both |
-| `jarvis token` | print the owner token to pair a browser |
-| `jarvis open` | open the browser again |
-| `jarvis build` | rebuild `dist\` after pulling changes |
+| `jarvis5` | builds on first run if needed, starts the backend in the background, waits for `/api/health`, prints the owner token, opens the browser |
+| `jarvis-5.0` | exactly the same command, spelled with the version |
+| `jarvis` | the same thing: the installer takes this generic name |
+| `jarvis 5.0` | also this app — the version argument is ignored |
+| `jarvis5 status` | running or not, on which port, the configured brain and voice model |
+| `jarvis5 logs` | last 60 lines of the newest log in `data\logs\` |
+| `jarvis5 stop` / `jarvis5 restart` | stop the background process / do both |
+| `jarvis5 token` | print the owner token to pair a browser |
+| `jarvis5 open` | open the browser again |
+| `jarvis5 build` | rebuild `dist\` after pulling changes |
 
-**About the phrase “start jarvis 5.0”.** `start` is PowerShell's built-in alias for
-`Start-Process`, so typing `start jarvis 5.0` tells PowerShell to launch a *file*
-called `jarvis` — it will fail no matter what this project does. Use `jarvis`
-(or `jarvis 5.0`) instead; it is the same muscle memory with one fewer word. If you
-want a longer name, add this to your PowerShell profile (`notepad $PROFILE`):
+### What "taking the generic name" means (and does not mean)
 
-```powershell
-function Start-Jarvis5 { jarvis @args }
+If another tool on the machine already answers to `jarvis` or `jarvios`, the
+installer **lists it, then shadows it** — it never deletes anyone's files:
+
+```
+Other jarvis-like commands found on your PATH:
+  jarvios                C:\Tools\jarvios\jarvios.cmd
+  jarvis                 C:\Tools\jarvios\jarvis.cmd
+
+Took over the generic name "jarvis":
+  our shim: C:\Users\thenu\AppData\Local\Jarvis5\jarvis.cmd
+  shadowed (NOT deleted): C:\Tools\jarvios\jarvis.cmd
+  It is still installed; ours simply appears first on PATH.
 ```
 
-Then `Start-Jarvis5` (and `Start-Jarvis5 stop`) work from any window.
+* only files inside `%LOCALAPPDATA%\Jarvis5` are ever written or removed;
+* if an unrelated `jarvis.cmd` was already inside *our* folder it is preserved as
+  `jarvis.cmd.foreign-backup` instead of being overwritten;
+* `-NoTakeOver` leaves the generic name completely alone — then use `jarvis5` or
+  `jarvis-5.0`;
+* `-Uninstall` removes our folder from PATH, and the other tool is first again,
+  completely untouched.
 
-If the installer fails with `Split-Path : Cannot bind argument to parameter 'Path'
-because it is an empty string`, you are on an older copy of the script (Windows
-PowerShell 5.1 does not populate `$PSScriptRoot` inside a `param()` default). Pull
-the latest commit and run it again; or pass the folder explicitly:
+### The literal phrase “jarvis 5.0”
+
+A command name cannot contain a space, and `start` is PowerShell's built-in alias
+for `Start-Process` (so `start jarvis 5.0` means "launch a *file* named jarvis").
+To make the phrase work anyway inside PowerShell, install a profile function:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\install-jarvis-command.ps1 -Repo "C:\Users\thenu\Jarvis 5.0.1"
+powershell -ExecutionPolicy Bypass -File .\scripts\install-jarvis-command.ps1 -ProfileFunction
 ```
+
+It appends a guarded block to `$PROFILE`:
+
+```powershell
+function jarvis { & "$env:LOCALAPPDATA\Jarvis5\jarvis5.cmd" @args }
+```
+
+so `jarvis`, `jarvis 5.0`, `jarvis stop` all run this app. `-RemoveProfileFunction`
+removes exactly that block again (it is wrapped in `# >>> jarvis5 launcher >>>`
+markers, so nothing else in your profile is touched).
 
 Undo the install at any time:
 

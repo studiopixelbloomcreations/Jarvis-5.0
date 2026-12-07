@@ -10,13 +10,14 @@
   works in PowerShell 7. No PowerShell 7-only syntax is used.
 
 .EXAMPLES
-  jarvis                # start (and open the browser)
-  jarvis 5.0            # same: a bare version token is ignored
-  jarvis status         # is it running, on which port, which brain model
-  jarvis logs           # last 60 log lines
-  jarvis stop           # stop the background process
-  jarvis restart
-  jarvis token          # print the owner token to pair a browser
+  jarvis5               # start (and open the browser)
+  jarvis-5.0            # same command
+  jarvis 5.0            # same: a bare version argument is ignored
+  jarvis5 status        # is it running, on which port, which brain model
+  jarvis5 logs          # last 60 log lines
+  jarvis5 stop          # stop the background process
+  jarvis5 restart
+  jarvis5 token         # print the owner token to pair a browser
 #>
 [CmdletBinding()]
 param(
@@ -239,9 +240,10 @@ function Show-Logs {
 function Show-Help {
   Write-Host ''
   Write-Host 'J.A.R.V.I.S. 5.0 launcher' -ForegroundColor Cyan
-  Write-Host '  jarvis              start, then open the browser'
-  Write-Host '  jarvis 5.0          same (a bare version like 5.0 is ignored)'
-  Write-Host '  jarvis start|stop|restart|status|logs|open|token|build'
+  Write-Host '  jarvis5             start, then open the browser'
+  Write-Host '  jarvis-5.0          same command, spelled with the version'
+  Write-Host '  jarvis 5.0          same (the version argument is ignored)'
+  Write-Host '  jarvis5 start|stop|restart|status|logs|open|token|build'
   Write-Host ''
   Write-Host '  github.com/studiopixelbloomcreations/Jarvis-5.0'
   Write-Host ''
