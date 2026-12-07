@@ -33,3 +33,36 @@ Gate failures create incidents automatically and trigger a bounded repair cycle 
 `POST /api/updates/rollback {backupPath}` restores the pre-update database, keeps a pre-rollback copy, and audits the action. Covered by `tests/backup.test.ts`.
 
 **Deliberately not implemented:** automatic promotion of new application source into the running installation. That needs an out-of-process build, review and restart; doing it inside the live process would violate the spec's own rule against mutating live core files. The honest consequence: self-repair produces proposed patches and verified playbooks, not silent self-rewrites.
+
+## Windows PowerShell 5.1: `$PSScriptRoot` is empty inside `param()` defaults
+
+**Incident (December 2026).** The first run of `scripts/install-jarvis-command.ps1`
+on the owner's machine failed before doing anything:
+
+```
+Split-Path : Cannot bind argument to parameter 'Path' because it is an empty string.
+  [string]$Repo = (Split-Path -Parent $PSScriptRoot),
+```
+
+**Root cause.** In Windows PowerShell 5.1 the parameter block is evaluated before
+the script scope exists, so `$PSScriptRoot` is still `''` when a `param()` default
+uses it. PowerShell 7 populates it earlier, which is why the script passed a
+PS7 parse-and-run check and still failed on the machine that matters.
+
+**Fix (applied).** Parameter defaults are now empty and everything is resolved in
+the script body, where `$PSScriptRoot` is reliable, with a documented fallback to
+`Split-Path -Parent $MyInvocation.MyCommand.Path` for ISE / dot-sourced runs.
+Both launchers also `throw` a clear message instead of handing an empty string to
+`Split-Path`, and the installer verifies `package.json` exists before writing a
+shim, so pointing it at the wrong folder can no longer produce a broken command.
+
+**Lessons.**
+
+1. "It parses under PowerShell 7" is not evidence that it runs under the
+   PowerShell that ships with Windows. Test the *failure mode*, not just the code
+   path: the fallback branch here was exercised by forcing the empty-variable
+   branch in a temporary copy.
+2. Never resolve a path in a `param()` default. Resolve in the body, validate,
+   then use.
+3. A guard that fails loudly (`does not look like the J.A.R.V.I.S. project`) is
+   worth more than a guard that half-succeeds.

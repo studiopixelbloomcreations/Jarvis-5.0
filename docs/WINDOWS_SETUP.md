@@ -131,6 +131,15 @@ function Start-Jarvis5 { jarvis @args }
 
 Then `Start-Jarvis5` (and `Start-Jarvis5 stop`) work from any window.
 
+If the installer fails with `Split-Path : Cannot bind argument to parameter 'Path'
+because it is an empty string`, you are on an older copy of the script (Windows
+PowerShell 5.1 does not populate `$PSScriptRoot` inside a `param()` default). Pull
+the latest commit and run it again; or pass the folder explicitly:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-jarvis-command.ps1 -Repo "C:\Users\thenu\Jarvis 5.0.1"
+```
+
 Undo the install at any time:
 
 ```powershell

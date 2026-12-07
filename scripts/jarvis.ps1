@@ -27,7 +27,12 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # The script lives in <root>\scripts, so the project root is its parent.
-$Root = Split-Path -Parent $PSScriptRoot
+# $PSScriptRoot is empty in a few invocation modes (ISE, dot-sourcing), so fall
+# back to the command path rather than handing an empty string to Split-Path.
+$scriptDir = $PSScriptRoot
+if (-not $scriptDir) { $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $scriptDir) { throw 'Cannot determine where jarvis.ps1 lives. Run it with: powershell -File <path>\scripts\jarvis.ps1' }
+$Root = Split-Path -Parent $scriptDir
 $DataDir = Join-Path $Root 'data'
 $LogDir = Join-Path $DataDir 'logs'
 $PidFile = Join-Path $DataDir 'jarvis.pid'

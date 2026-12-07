@@ -23,12 +23,32 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$Repo = (Split-Path -Parent $PSScriptRoot),
-  [string]$BinDir = (Join-Path $env:LOCALAPPDATA 'Jarvis5'),
+  # Deliberately empty defaults: in Windows PowerShell 5.1 $PSScriptRoot is not
+  # populated while param() defaults are evaluated, so resolving it here would
+  # produce an empty path. Both are resolved in the body below.
+  [string]$Repo,
+  [string]$BinDir,
   [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Resolve the project root and the shim folder now that the script is running.
+if (-not $PSScriptRoot) {
+  $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+} else {
+  $scriptDir = $PSScriptRoot
+}
+if (-not $Repo) {
+  if (-not $scriptDir) { throw 'Cannot determine where this script lives. Pass -Repo "C:\Users\thenu\Jarvis 5.0.1".' }
+  $Repo = Split-Path -Parent $scriptDir
+}
+if (-not $BinDir) {
+  $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+  if (-not $localAppData) { $localAppData = $env:LOCALAPPDATA }
+  if (-not $localAppData) { throw 'LOCALAPPDATA is not set. Pass -BinDir explicitly.' }
+  $BinDir = Join-Path $localAppData 'Jarvis5'
+}
 
 $IsWindowsHost = $true
 if ($PSVersionTable.PSEdition -eq 'Core' -and $PSVersionTable.Platform) {
@@ -69,12 +89,15 @@ if ($Uninstall) {
   return
 }
 
-$Repo = (Resolve-Path $Repo).Path
+$Repo = (Resolve-Path -LiteralPath $Repo).Path
+if (-not (Test-Path -LiteralPath (Join-Path $Repo 'package.json'))) {
+  throw ("{0} does not look like the J.A.R.V.I.S. project (no package.json). Pass -Repo with the correct folder." -f $Repo)
+}
 $launcher = Join-Path $Repo 'scripts\jarvis.ps1'
 $template = Join-Path $Repo 'scripts\jarvis.cmd.template'
 
-if (-not (Test-Path $launcher)) { throw "Launcher not found: $launcher" }
-if (-not (Test-Path $template)) { throw "Shim template not found: $template" }
+if (-not (Test-Path -LiteralPath $launcher)) { throw "Launcher not found: $launcher" }
+if (-not (Test-Path -LiteralPath $template)) { throw "Shim template not found: $template" }
 
 if (-not (Test-Path $BinDir)) { New-Item -ItemType Directory -Path $BinDir -Force | Out-Null }
 
