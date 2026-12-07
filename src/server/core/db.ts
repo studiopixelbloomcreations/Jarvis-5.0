@@ -374,6 +374,106 @@ CREATE TABLE IF NOT EXISTS watch_state (
 );
 `
   },
+  {
+    id: '004_self_evolution',
+    sql: `
+CREATE TABLE IF NOT EXISTS failures (
+  id TEXT PRIMARY KEY,
+  task_id TEXT,
+  parent_agent_id TEXT,
+  subagent_id TEXT,
+  tool_or_skill TEXT,
+  category TEXT NOT NULL,
+  message TEXT NOT NULL,
+  context_json TEXT,
+  expected TEXT,
+  actual TEXT,
+  root_cause TEXT,
+  repair_attempt TEXT,
+  repair_result TEXT,
+  verification TEXT,
+  resolved INTEGER NOT NULL DEFAULT 0,
+  recurring INTEGER NOT NULL DEFAULT 0,
+  previous_failure_id TEXT,
+  signature TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_failures_signature ON failures(signature);
+CREATE INDEX IF NOT EXISTS idx_failures_task ON failures(task_id);
+CREATE INDEX IF NOT EXISTS idx_failures_resolved ON failures(resolved);
+
+CREATE TABLE IF NOT EXISTS agents (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  instructions TEXT NOT NULL,
+  role TEXT,
+  tools_json TEXT NOT NULL,
+  skills_json TEXT NOT NULL,
+  profile_id TEXT NOT NULL,
+  permission_scope TEXT NOT NULL,
+  parent_id TEXT,
+  origin TEXT NOT NULL,
+  status TEXT NOT NULL,
+  max_children INTEGER NOT NULL DEFAULT 100,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  stats_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_agents_parent ON agents(parent_id);
+CREATE INDEX IF NOT EXISTS idx_agents_origin ON agents(origin);
+
+CREATE TABLE IF NOT EXISTS skills (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  intent TEXT NOT NULL,
+  input_schema TEXT NOT NULL,
+  output_schema TEXT NOT NULL,
+  required_tools TEXT NOT NULL,
+  permission_tier TEXT NOT NULL,
+  implementation TEXT NOT NULL,
+  documentation TEXT NOT NULL,
+  unit_tests TEXT NOT NULL,
+  integration_tests TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL,
+  verification_json TEXT,
+  failure_history_json TEXT,
+  signature TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_skills_status ON skills(status);
+CREATE INDEX IF NOT EXISTS idx_skills_signature ON skills(signature);
+
+CREATE TABLE IF NOT EXISTS recoveries (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  step_key TEXT,
+  failure_id TEXT,
+  strategy TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  detail TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recoveries_status ON recoveries(status);
+
+CREATE TABLE IF NOT EXISTS evolutions (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  target TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  evidence TEXT,
+  rollback TEXT,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+`
+  }
 ];
 
 const DEFAULT_PROFILES = [

@@ -258,7 +258,13 @@ export type ServerEvent =
   | { type: 'audit.event'; payload: { action: string; capability?: string; decision?: string; at: string } }
   | { type: 'knowledge.watch'; payload: { scanned: number; enqueuedUpserts: number; enqueuedDeletes: number; renamed: number; at: string } }
   | { type: 'knowledge.intelligence'; payload: { noteId: string; status: string; confidence: number } }
-  | { type: 'knowledge.contradictions'; payload: { recorded: number; adjudicated: number } };
+  | { type: 'knowledge.contradictions'; payload: { recorded: number; adjudicated: number } }
+  | { type: 'failure.recorded'; payload: { id: string; category: string; recurring: boolean; taskId: string | null } }
+  | { type: 'failure.resolved'; payload: { id: string; taskId: string | null; verification: string } }
+  | { type: 'agent.created'; payload: { id: string; name: string; parentId: string | null; origin: string } }
+  | { type: 'agent.status'; payload: { id: string; status: string } }
+  | { type: 'skill.created'; payload: { id: string; name: string; status: string } }
+  | { type: 'recovery.updated'; payload: { id: string; taskId: string; status: string; attempts: number } };
 
 /* ------------------------------------------------------------------ */
 /* Validation schemas (untrusted boundaries)                           */

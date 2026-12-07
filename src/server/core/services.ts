@@ -14,6 +14,7 @@ import { Orchestrator } from './orchestrator.js';
 import { WorkspaceWatcher } from './watcher.js';
 import { KnowledgeIntelligence } from './intelligence.js';
 import { ToolGateway } from '../tools/index.js';
+import { FailureMemory } from './failures.js';
 import type { Env } from './env.js';
 import { logger } from './logging.js';
 
@@ -34,6 +35,7 @@ export interface Services {
   updates: UpdateService;
   orchestrator: Orchestrator;
   tools: ToolGateway;
+  failures: FailureMemory;
   watcher: WorkspaceWatcher;
   intelligence: KnowledgeIntelligence;
 }
@@ -63,7 +65,8 @@ export function createServices(env: Env): Services {
     incidents,
     resolveCredential: (ref: string) => vault.resolve(ref)
   });
-  const orchestrator = new Orchestrator(db, env, permissions, knowledge, memory, incidents, models, tools, brain);
+  const failures = new FailureMemory(db);
+  const orchestrator = new Orchestrator(db, env, permissions, knowledge, memory, incidents, models, tools, brain, failures);
   // Voice is the conversation layer; it delegates real work to the orchestrator.
   voice.attachOrchestrator(orchestrator);
   // The Live model is verified with a real handshake, never with the generic catalogue.
@@ -78,5 +81,5 @@ export function createServices(env: Env): Services {
       void intelligence.processQueue(1).catch((err) => logger.warn('queue drain failed', { error: (err as Error).message }));
     }
   });
-  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, brain, mcp, voice, updates, orchestrator, tools, watcher, intelligence };
+  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, brain, mcp, voice, updates, orchestrator, tools, watcher, intelligence, failures };
 }

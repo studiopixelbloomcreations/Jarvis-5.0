@@ -60,7 +60,7 @@ export const ROLE_CATALOGUE: RoleSpec[] = [
     name: 'Coding Specialist',
     remit: 'Write or modify implementation code',
     instruction: `${ROLE_COMMON} You produce code that a reviewer can run. Return the code, the exact file paths, the assumptions about the surrounding code, and the commands you would use to prove it works. Never claim a test passed unless a test tool reported it.`,
-    allowedTools: ['fs.read', 'fs.write', 'shell.exec'],
+    allowedTools: ['fs.list', 'fs.read', 'fs.write', 'fs.mkdir', 'shell.exec'],
     keywords: ['code', 'implement', 'function', 'script', 'refactor', 'api', 'class', 'module', 'typescript', 'python'],
     verification: 'independent'
   }),
@@ -69,7 +69,7 @@ export const ROLE_CATALOGUE: RoleSpec[] = [
     name: 'Debug Specialist',
     remit: 'Reproduce and isolate a defect',
     instruction: `${ROLE_COMMON} You form hypotheses, then eliminate them with evidence. State the reproduction steps, the observed versus expected behaviour, the suspected root cause, the confidence and what would falsify it.`,
-    allowedTools: ['fs.read', 'shell.exec', 'system.telemetry'],
+    allowedTools: ['fs.list', 'fs.read', 'shell.exec', 'system.telemetry'],
     keywords: ['bug', 'debug', 'error', 'crash', 'fails', 'failure', 'stack trace', 'exception', 'broken', 'regression'],
     verification: 'independent'
   }),
@@ -141,7 +141,7 @@ export const ROLE_CATALOGUE: RoleSpec[] = [
     name: 'Backend Specialist',
     remit: 'Services, APIs, jobs and persistence',
     instruction: `${ROLE_COMMON} You focus on server-side behaviour: request handling, queues, retries, idempotency, persistence and failure modes. State the concurrency assumptions.`,
-    allowedTools: ['fs.read', 'fs.write', 'shell.exec'],
+    allowedTools: ['fs.list', 'fs.read', 'fs.write', 'fs.mkdir', 'shell.exec'],
     keywords: ['backend', 'server', 'endpoint', 'queue', 'worker', 'job', 'cron', 'api design'],
     verification: 'independent'
   }),

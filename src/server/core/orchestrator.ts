@@ -10,6 +10,8 @@ import { buildPlan, classify, type Plan, type StepSpec } from './planner.js';
 import { VerificationService, type StepRun } from './verification.js';
 import type { ToolGateway, InvokeResult } from '../tools/index.js';
 import { runSpecialist, getAgent } from './agents.js';
+import { executeAgent } from './agentRuntime.js';
+import type { FailureMemory } from './failures.js';
 import { BrainUnavailableError, NemotronBrain, type BrainPlan, type SpecialistRun } from './brain.js';
 import { getRole } from './roles.js';
 import { bus } from './events.js';
@@ -52,7 +54,8 @@ export class Orchestrator {
     private readonly incidents: IncidentService,
     private readonly models: ModelGateway,
     private readonly tools: ToolGateway,
-    private readonly brain: NemotronBrain
+    private readonly brain: NemotronBrain,
+    private readonly failures: FailureMemory
   ) {
     this.verification = new VerificationService(db, knowledge);
   }
@@ -585,6 +588,55 @@ export class Orchestrator {
           const agentContext = [context, dependencyOutput].filter(Boolean).join('\n\n') || '(no grounding material was supplied)';
           this.db.updateStep(`${taskId}_sp_${sp.key}`, { status: 'RUNNING', startedAt: new Date().toISOString() });
           this.emit(taskId, 'RUNNING', `${sp.roleName} is working.`);
+          // A specialist with tools executes them for real; one without tools may only reason.
+          if (sp.tools.length > 0) {
+            const role = getRole(sp.role);
+            const execution = await executeAgent(
+              { db: this.db, models: this.models, tools: this.tools, failures: this.failures },
+              {
+                agent: {
+                  id: `sp:${sp.role}`,
+                  name: sp.roleName,
+                  instructions: [role?.instruction ?? '', sp.instruction ?? '', role ? `Role nuance: ${role.remit}` : ''].filter(Boolean).join('\n'),
+                  profileId: this.brain.profileId(),
+                  allowedTools: sp.tools
+                },
+                taskId,
+                stepId: `${taskId}_sp_${sp.key}`,
+                objective: sp.objective,
+                context: agentContext,
+                onTrace: (trace) => {
+                  this.emit(taskId, 'RUNNING', `${sp.roleName} ran ${trace.tool}: ${trace.summary.slice(0, 160)}`);
+                }
+              }
+            );
+            const perStepId = `${taskId}_sp_${sp.key}`;
+            const toolCallLog = execution.traces.map((t) => `${t.tool} → ${t.status}: ${t.summary}`).join('\n');
+            this.db.addEvidence({
+              id: `evd_${taskId}_sp_${sp.key}_tools`,
+              taskId,
+              stepId: perStepId,
+              kind: 'tool_output',
+              title: `${sp.roleName} tool trace (${execution.traces.length} call(s))`,
+              body: { traces: execution.traces.map((t) => ({ tool: t.tool, input: t.input, status: t.status, summary: t.summary })), iterations: execution.iterations }
+            });
+            return {
+              key: sp.key,
+              role: sp.role,
+              roleName: sp.roleName,
+              roleOrigin: sp.roleOrigin,
+              objective: sp.objective,
+              ok: execution.ok,
+              text: execution.ok ? `${execution.finalText}\n\nTool calls made:\n${toolCallLog}` : toolCallLog,
+              error: execution.error,
+              requestedModelId: execution.modelUse?.modelId ?? 'nvidia-nemotron',
+              actualModelId: execution.modelUse?.modelId ?? null,
+              latencyMs: execution.modelUse?.latencyMs ?? 0,
+              tokensIn: execution.modelUse?.tokensIn,
+              tokensOut: execution.modelUse?.tokensOut,
+              substituted: false
+            } as SpecialistRun;
+          }
           const outcome = await this.brain.runSpecialist({ taskId, key: sp.key, role: sp.role, objective: sp.objective, context: agentContext, instruction: sp.instruction });
           return outcome;
         })
