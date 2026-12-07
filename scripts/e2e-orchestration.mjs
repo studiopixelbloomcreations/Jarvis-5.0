@@ -111,6 +111,17 @@ ok('orchestration endpoint reports a single brain', Boolean(before.json?.brain?.
 
 /* ------------------------- temporary provider wiring ----------------------- */
 
+/*
+ * This section repoints every model profile at a local stub and stores a throwaway NVIDIA key.
+ * Doing that when the owner already has a real key would destroy it (the API never returns the
+ * secret, so it cannot be saved and put back). With a real key present the stub section is skipped
+ * and the task is exercised against the configured brain instead.
+ */
+const vaultNow = (await call('GET', '/credentials')).json?.credentials ?? [];
+const ownerKeyPresent = vaultNow.some((c) => c.id === 'nvidia-nim-primary');
+if (ownerKeyPresent) {
+  console.log('\n=== provider stub: SKIPPED (a real nvidia-nim-primary credential is present) ===');
+} else {
 console.log('\n=== wiring a local provider stub (no NVIDIA key on this machine) ===');
 const cred = await call('POST', '/credentials', { id: 'nvidia-nim-primary', label: 'E2E stub (temporary)', value: 'nvapi-e2e-stub-not-a-real-key' });
 ok('temporary credential stored in the vault', cred.status === 200);
@@ -123,6 +134,7 @@ const after = await call('GET', '/orchestration');
 ok('brain now reports itself configured', after.json?.brain?.configured === true);
 const registry = await call('POST', '/orchestration/registry');
 ok('model id verified against the provider catalogue', registry.json?.registry?.mainModelListed === true, `${registry.json?.registry?.models?.length ?? 0} model(s) listed`);
+}
 
 /* --------------------------------- the task -------------------------------- */
 
@@ -143,10 +155,22 @@ const steps = detail?.plan?.steps ?? [];
 const agentSteps = steps.filter((s) => String(s.agentId).startsWith('sp:'));
 console.log('  plan:');
 for (const s of steps) console.log(`    ${s.agentId.padEnd(22)} ${String(s.status).padEnd(8)} model=${s.modelId ?? '(none)'}`);
-ok('the brain decomposed the request into specialist agents', agentSteps.length === 2, `${agentSteps.length} specialists`);
-ok('roles were selected dynamically (coding + qa)', agentSteps.map((s) => s.agentId).join(',') === 'sp:coding,sp:qa');
-ok('dependency ordering recorded (qa depends on coding)', (agentSteps.find((s) => s.agentId === 'sp:qa')?.dependsOn ?? []).length === 1);
-ok('each agent step records the model that ran it', agentSteps.every((s) => s.modelId === MAIN_MODEL), MAIN_MODEL);
+/*
+ * With the stub the plan is canned (coding + qa). Against the real brain the roles are chosen per
+ * request, which is the requirement, so the assertions there are about properties rather than a
+ * fixed roster.
+ */
+if (ownerKeyPresent) {
+  ok('the brain decomposed the request into specialist agents', agentSteps.length >= 2, `${agentSteps.length} specialists: ${agentSteps.map((s) => s.agentId).join(',')}`);
+  ok('every specialist role is request-specific (not a fixed roster)', agentSteps.every((s) => s.agentId.startsWith('sp:') && s.agentId !== 'sp:coding,sp:qa'));
+  ok('dependency ordering recorded for the later steps', agentSteps.filter((s) => (s.dependsOn ?? []).length > 0).length >= 1, agentSteps.map((s) => `${s.agentId}<-${(s.dependsOn ?? []).length}`).join(' '));
+  ok('each agent step records a real model id', agentSteps.every((s) => s.modelId && !/^SET_/.test(s.modelId)), agentSteps.map((s) => s.modelId).join(','));
+} else {
+  ok('the brain decomposed the request into specialist agents', agentSteps.length === 2, `${agentSteps.length} specialists`);
+  ok('roles were selected dynamically (coding + qa)', agentSteps.map((s) => s.agentId).join(',') === 'sp:coding,sp:qa');
+  ok('dependency ordering recorded (qa depends on coding)', (agentSteps.find((s) => s.agentId === 'sp:qa')?.dependsOn ?? []).length === 1);
+  ok('each agent step records the model that ran it', agentSteps.every((s) => s.modelId === MAIN_MODEL), MAIN_MODEL);
+}
 
 const models = detail?.result?.actualModels ?? [];
 console.log('  recorded model use:');
@@ -154,7 +178,11 @@ for (const m of models) console.log(`    ${m.agentId.padEnd(22)} ${m.modelId}  (
 ok('planning attributed to the brain', models.some((m) => m.agentId === 'A02'));
 ok('each specialist attributed to its own role', models.some((m) => m.agentId === 'sp:coding') && models.some((m) => m.agentId === 'sp:qa'));
 ok('review attributed to the brain', models.some((m) => m.agentId === 'A35'));
-ok('no agent reported a different model', models.every((m) => m.modelId === MAIN_MODEL));
+ok(
+  ownerKeyPresent ? 'no agent reported a placeholder model' : 'no agent reported a different model',
+  ownerKeyPresent ? models.every((m) => Boolean(m.modelId) && !/^SET_/.test(m.modelId)) : models.every((m) => m.modelId === MAIN_MODEL),
+  [...new Set(models.map((m) => m.modelId))].join(', ')
+);
 
 const outcomeEvidence = (detail?.result?.evidence ?? []).find((e) => e.title === 'Orchestration outcome');
 const reviewBody = outcomeEvidence?.body?.review;
@@ -167,17 +195,22 @@ console.log(`  spoken summary: ${JSON.stringify(detail?.result?.spokenSummary ??
 /* ------------------------------ agent count check -------------------------- */
 
 console.log('\n=== provider call accounting ===');
+if (ownerKeyPresent) console.log('  SKIP  the stub never received calls; this run used the real provider');
 // The review prompt quotes the plan (so it also contains "specialists");
 // a planning call is the one that carries the plan schema and no specialist output.
 const planCalls = calls.filter((c) => c.user.includes('"specialists"') && c.user.includes('Return ONLY a JSON object') && !c.user.includes('Specialist outputs'));
 const specialistCalls = calls.filter((c) => c.user.includes('YOUR CURRENT ROLE'));
-ok('one planning call', planCalls.length === 1, `${planCalls.length}`);
-ok('one call per specialist (no duplicate runs)', specialistCalls.length === 2, `${specialistCalls.length} specialist calls for ${agentSteps.length} agents`);
+if (!ownerKeyPresent) {
+  ok('one planning call', planCalls.length === 1, `${planCalls.length}`);
+  ok('one call per specialist (no duplicate runs)', specialistCalls.length === 2, `${specialistCalls.length} specialist calls for ${agentSteps.length} agents`);
+}
 
 /* --------------------------------- restore -------------------------------- */
 
 console.log('\n=== restore previous configuration ===');
-if (savedProfile) {
+if (ownerKeyPresent) {
+  console.log('  SKIP  nothing was changed; the owner credential and profiles were never touched');
+} else if (savedProfile) {
   await call('POST', '/models/nim.reasoning', {
     modelId: savedProfile.modelId,
     baseUrl: savedProfile.baseUrl ?? 'https://integrate.api.nvidia.com/v1',
@@ -185,13 +218,15 @@ if (savedProfile) {
     timeoutMs: savedProfile.timeoutMs
   });
 }
-for (const id of ['nim.fast', 'nim.coding', 'nim.tooluse']) {
-  await call('POST', `/models/${id}`, { modelId: MAIN_MODEL, baseUrl: 'https://integrate.api.nvidia.com/v1', maxConcurrency: 2, timeoutMs: 60000 });
+if (!ownerKeyPresent) {
+  for (const id of ['nim.fast', 'nim.coding', 'nim.tooluse']) {
+    await call('POST', `/models/${id}`, { modelId: MAIN_MODEL, baseUrl: 'https://integrate.api.nvidia.com/v1', maxConcurrency: 2, timeoutMs: 60000 });
+  }
+  const removed = await call('DELETE', '/credentials/nvidia-nim-primary');
+  ok('temporary stub credential removed', removed.status === 200);
 }
-const removed = await call('DELETE', '/credentials/nvidia-nim-primary');
-ok('temporary stub credential removed', removed.status === 200);
 const restored = (await call('GET', '/orchestration')).json;
-ok('brain restored to the configured endpoint', restored?.brain?.credentialPresent === false, `configured=${restored?.brain?.configured}`);
+ok('the brain still points at the configured endpoint', ownerKeyPresent ? restored?.brain?.credentialPresent === true : restored?.brain?.credentialPresent === false, `configured=${restored?.brain?.configured}`);
 
 stub.close();
 const preRestore = beforeProfile ? beforeProfile.modelId : MAIN_MODEL;

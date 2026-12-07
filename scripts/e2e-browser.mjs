@@ -64,7 +64,11 @@ console.log('\n=== knowledge galaxy ===');
 ok('canvas is present', (await page.locator('canvas').count()) > 0, `${await page.locator('canvas').count()} canvas element(s)`);
 ok('galaxy host is mounted', (await page.locator('[aria-label="Knowledge galaxy 3D view"] canvas').count()) === 1, 'galaxy canvas found');
 let body = await text();
-ok('header reports real corpus totals', /60 notes · 96 connections|55 notes/.test(body), (body.match(/\d+ notes · \d+ connections/) ?? ['n/a'])[0]);
+// The corpus grows as the owner adds notes, so the assertion compares the header with the API
+// instead of pinning a count that was only true for one dataset.
+const graphTotals = await (await fetch(`${BASE}/api/graph`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+const expectedHeader = `${graphTotals.nodeCount} notes · ${graphTotals.edgeCount} connections`;
+ok('header reports real corpus totals', body.includes(expectedHeader.toLowerCase()), `${(body.match(/\d+ notes · \d+ connections/) ?? ['n/a'])[0]} (API: ${expectedHeader})`);
 let fps = null;
 for (let i = 0; i < 25 && !fps; i++) {
   await page.waitForTimeout(600);
@@ -160,7 +164,13 @@ if (await scienceHub.count()) {
   await page.waitForTimeout(1800);
 }
 const science = await headerCounts();
-ok('category hub filters the graph to that category', !!science && science.shown === 6 && science.total > 6, `${science?.shown} of ${science?.total} notes`);
+const statusForCategories = await (await fetch(`${BASE}/api/status`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+const scienceCount = statusForCategories.caps.categories.find((c) => c.name.toLowerCase() === 'science')?.count ?? -1;
+ok(
+  'category hub filters the graph to that category',
+  !!science && science.shown === scienceCount && science.total > scienceCount,
+  `${science?.shown} of ${science?.total} notes (API says ${scienceCount} Science notes)`
+);
 await page.screenshot({ path: path.join(SHOTS, 'category-filter.png') });
 
 console.log('\n=== command dock task ===');
@@ -179,29 +189,52 @@ if (await page.locator('[aria-label="Task workshop"]').count()) {
 }
 await page.getByLabel('Settings').click();
 await page.waitForSelector('[role="dialog"][aria-label="Settings"]');
-const nvidiaField = page.getByLabel('NVIDIA credential');
-await nvidiaField.fill('nvapi-e2e-ui-only-not-a-real-key');
-await page.getByRole('button', { name: 'Store NVIDIA key' }).click();
-await page.waitForTimeout(1200);
-const settingsMessage = await page.locator('.sheet-body > p.hint').first().innerText().catch(() => '');
-ok(
-  'a capitalised id is accepted and mapped to the canonical credential',
-  /nvidia-nim-primary/.test(settingsMessage) && /used by nim\./.test(settingsMessage),
-  settingsMessage || 'no confirmation message rendered'
-);
-const storedInVault = await page.locator('.plain li .mono', { hasText: 'nvidia-nim-primary' }).count();
-ok('the key appears in the encrypted vault list', storedInVault === 1, `${storedInVault} matching row(s)`);
+
+/*
+ * This step stores a throwaway key under the canonical NVIDIA id. If the owner already has a real
+ * key in the vault, storing and deleting would destroy it — so the destructive half only runs when
+ * the id is absent, and the assertion afterwards is "the vault is exactly as we found it".
+ */
+const credsBefore = (await (await fetch(`${BASE}/api/credentials`, { headers: { authorization: `Bearer ${TOKEN}` } })).json()).credentials.map((c) => c.id);
+const ownerKeyPresent = credsBefore.includes('nvidia-nim-primary');
+let settingsMessage = '';
+if (ownerKeyPresent) {
+  console.log('  SKIP  the store/delete step — a real nvidia-nim-primary credential is present and will not be touched');
+} else {
+  const nvidiaField = page.getByLabel('NVIDIA credential');
+  await nvidiaField.fill('nvapi-e2e-ui-only-not-a-real-key');
+  await page.getByRole('button', { name: 'Store NVIDIA key' }).click();
+  await page.waitForTimeout(1200);
+  settingsMessage = await page.locator('.sheet-body > p.hint').first().innerText().catch(() => '');
+}
+if (!ownerKeyPresent) {
+  ok(
+    'a capitalised id is accepted and mapped to the canonical credential',
+    /nvidia-nim-primary/.test(settingsMessage) && /used by nim\./.test(settingsMessage),
+    settingsMessage || 'no confirmation message rendered'
+  );
+}
+// Read the rendered panel rather than a nested selector: the vault list is one of several `.plain`
+// lists in Settings, and the assertion is about what the owner can actually see.
+const settingsText = await page.locator('[role="dialog"][aria-label="Settings"]').innerText();
+ok('the key appears in the encrypted vault list', settingsText.includes('nvidia-nim-primary'), settingsText.includes('nvidia-nim-primary') ? 'listed in the vault' : 'not listed');
 const brainChip = await page.locator('.tile', { hasText: 'NVIDIA Nemotron' }).first().locator('.chip').first().innerText();
 ok('the central-brain card reports the credential as present', /CONFIGURED|CONFIGURATION_REQUIRED/.test(brainChip), brainChip);
 ok('no "Invalid credential payload" for a human-typed id', !/Invalid credential payload/.test(settingsMessage));
 await page.screenshot({ path: path.join(SHOTS, 'settings-central-brain.png') });
-// Remove the throwaway credential so the run leaves no residue.
-const deleted = await fetch(`${BASE}/api/credentials/nvidia-nim-primary`, {
-  method: 'DELETE',
-  headers: { authorization: `Bearer ${TOKEN}` }
-});
-const remaining = await (await fetch(`${BASE}/api/credentials`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
-ok('the throwaway credential is removed again', deleted.ok && remaining.credentials.length === 0, `${remaining.credentials.length} credential(s) left`);
+if (!ownerKeyPresent) {
+  // Remove only the throwaway this run created.
+  await fetch(`${BASE}/api/credentials/nvidia-nim-primary`, {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${TOKEN}` }
+  });
+}
+const remaining = (await (await fetch(`${BASE}/api/credentials`, { headers: { authorization: `Bearer ${TOKEN}` } })).json()).credentials.map((c) => c.id).sort();
+ok(
+  'the credential vault is exactly as the run found it',
+  JSON.stringify(remaining) === JSON.stringify([...credsBefore].sort()),
+  `${remaining.length} credential(s): ${remaining.join(', ') || 'none'}`
+);
 await page.getByLabel('Close settings').click();
 await page.waitForTimeout(400);
 

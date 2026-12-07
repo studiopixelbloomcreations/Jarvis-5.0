@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createApp } from './app.js';
@@ -73,6 +75,21 @@ bus.subscribe((event) => {
 /* Knowledge intelligence: monitoring, restart recovery, queue draining */
 /* ------------------------------------------------------------------ */
 
+/*
+ * The workspace roots are part of the product, not something the owner has to create by hand.
+ * On a first run (or after the data directory was moved) a missing root made the watcher report
+ * DEGRADED and made LEARN fail with a bare 500, so they are created here before anything watches them.
+ */
+for (const root of services.env.allowedRoots) {
+  try {
+    const created = !fs.existsSync(root);
+    fs.mkdirSync(root, { recursive: true });
+    if (created) logger.info('created workspace root', { root });
+  } catch (err) {
+    logger.warn('workspace root unavailable', { root, error: (err as Error).message });
+  }
+}
+
 // Work that was running when the process died is retried, not lost.
 const requeuedKnowledgeWork = services.db.requeueRunning();
 if (requeuedKnowledgeWork > 0) logger.info('requeued interrupted knowledge work', { count: requeuedKnowledgeWork });
@@ -113,6 +130,36 @@ if (rawVaultKey && rawVaultKey.length < 32) {
 
 const recovered = services.orchestrator.recoverOnStartup();
 const reconciled = services.knowledge.reconcileMissing();
+
+/*
+ * First run: an empty database with Markdown already on disk means the owner pointed J.A.R.V.I.S.
+ * at real notes. Index them once so the galaxy is not empty — real files only, nothing invented.
+ */
+if (services.db.listNotes(1).length === 0) {
+  for (const root of services.env.allowedRoots) {
+    try {
+      if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) continue;
+      const hasMarkdown = (function scan(dir: string, depth: number): boolean {
+        if (depth > 6) return false;
+        let entries: fs.Dirent[];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return false; }
+        for (const e of entries) {
+          if (e.name.startsWith('.')) continue;
+          const full = path.join(dir, e.name);
+          if (e.isDirectory() && scan(full, depth + 1)) return true;
+          if (e.isFile() && /\.(md|markdown|txt)$/i.test(e.name)) return true;
+        }
+        return false;
+      })(root, 0);
+      if (!hasMarkdown) continue;
+      const report = services.knowledge.indexFolder(root);
+      logger.info('first-run index completed', { root, inserted: report.inserted, updated: report.updated, errors: report.errors.length });
+      break;
+    } catch (err) {
+      logger.warn('first-run index failed', { root, error: (err as Error).message });
+    }
+  }
+}
 
 server.listen(env.port, env.host, () => {
   logger.info('J.A.R.V.I.S. 5.0 backend listening', {

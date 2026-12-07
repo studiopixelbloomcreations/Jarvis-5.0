@@ -261,12 +261,24 @@ export class VerificationService {
     let reviewerAgentId = 'local:policy-reviewer';
     let modelEvidenceIds: string[] = [];
     if (input.modelReview) {
+      /*
+       * The reviewer needs the produced answer, not just the titles of the sources. Without it the
+       * reviewer could only ever say "the citations cannot be verified" and fail every task that
+       * actually answered the question — an over-rejection caused by an incomplete digest.
+       */
       const digest = JSON.stringify({
         request: input.requestText,
         criteria: input.criteria.map((c) => c.text),
-        steps: input.runs.map((r) => ({ key: r.key, status: r.status, summary: r.summary, error: r.error })),
-        evidenceTitles: evidence.map((e) => e.title)
-      }).slice(0, 12000);
+        steps: input.runs.map((r) => ({
+          key: r.key,
+          status: r.status,
+          summary: r.summary,
+          error: r.error,
+          output: typeof r.output === 'string' ? r.output.slice(0, 4000) : JSON.stringify(r.output ?? null).slice(0, 4000)
+        })),
+        evidenceTitles: evidence.map((e) => e.title),
+        evidenceBodies: evidence.slice(0, 12).map((e) => ({ title: e.title, body: JSON.stringify(e.body).slice(0, 900) }))
+      }).slice(0, 14000);
       try {
         const review = await input.modelReview(digest);
         if (review) {

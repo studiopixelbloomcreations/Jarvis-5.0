@@ -39,6 +39,33 @@ interface LiveServerMessage {
 const LIVE_MODEL_PROFILE = 'gemini.live';
 const LIVE_WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
+/**
+ * The exact `BidiGenerateContentSetup` this app sends.
+ *
+ * Only fields the endpoint declares are allowed: the provider closes the socket with code 1007
+ * (`Unknown name "toolConfig" at 'setup'`) when anything else is present, and this Live model
+ * rejects thinking levels outright. Kept as a pure function so a regression test can pin it.
+ */
+export function buildLiveSetup(input: {
+  model: string;
+  voiceName: string;
+  systemPrompt: string;
+}): Record<string, unknown> {
+  return {
+    setup: {
+      model: `models/${input.model.replace(/^models\//, '')}`,
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: input.voiceName } } }
+      },
+      systemInstruction: { parts: [{ text: input.systemPrompt }] },
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      tools: [{ functionDeclarations: [DELEGATE_TOOL] }]
+    }
+  };
+}
+
 export interface LiveProbe {
   ok: boolean;
   state: 'HEALTHY' | 'DEGRADED' | 'UNAVAILABLE' | 'MISCONFIGURED' | 'AUTHENTICATION_FAILED' | 'QUOTA_LIMITED';
@@ -467,7 +494,17 @@ export class VoiceService {
       return { ok: false, detail: check.detail };
     }
     await this.openSocket();
-    return { ok: this.state === 'LISTENING' || this.state === 'CONNECTING', detail: this.lastError ?? 'Connecting.' };
+    /*
+     * The socket being open is not the session being ready: the provider still has to accept the
+     * setup payload and answer with setupComplete. Waiting for it here means the UI reports the
+     * truth instead of "Connecting." followed by a silent reconnect loop.
+     */
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline && (this.state === 'CONNECTING' || this.state === 'RECONNECTING')) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    const ok = this.state === 'LISTENING';
+    return { ok, detail: ok ? 'Live session ready.' : this.lastError ?? `Live session did not become ready (state ${this.state}).` };
   }
 
   private openSocket(): Promise<void> {
@@ -483,47 +520,50 @@ export class VoiceService {
       this.state = this.attempts > 0 ? 'RECONNECTING' : 'CONNECTING';
       this.publishState();
       const model = cfg.liveModelId.replace(/^models\//, '');
-      const url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(key)}`;
+      const url = `${LIVE_WS_ENDPOINT}?key=${encodeURIComponent(key)}`;
       const socket = new WebSocket(url);
       this.socket = socket;
+      let setupAccepted = false;
 
       socket.on('open', () => {
-        this.attempts = 0;
         const agent = this.db.getSetting('agent.systemPrompt') ?? 'You are J.A.R.V.I.S. 5.0: concise, capable, politely British, lightly dry. You are the conversation layer only: for anything needing research, code, files, tools or multiple steps, call delegate_to_jarvis and speak only the verified status the orchestrator returns. Never claim work the ledger has not verified.';
-        const thinkingLevel = (this.db.getSetting('voice.thinkingLevel') ?? 'MINIMAL').toUpperCase();
-        socket.send(
-          JSON.stringify({
-            setup: {
-              model: `models/${model}`,
-              generationConfig: {
-                responseModalities: ['AUDIO'],
-                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: cfg.voiceName } } }
-              },
-              systemInstruction: { parts: [{ text: agent }] },
-              inputAudioTranscription: {},
-              outputAudioTranscription: {},
-              // AUTO keeps the fast conversational path unless the owner asks for
-              // deeper reasoning, in which case NON_BLOCKING is required by the API.
-              toolConfig: { functionCallingConfig: { mode: thinkingLevel === 'MINIMAL' ? 'AUTO' : 'NON_BLOCKING' } },
-              tools: [{ functionDeclarations: [DELEGATE_TOOL] }],
-              ...(thinkingLevel !== 'MINIMAL' ? { thinkingConfig: { thinkingLevel } } : {})
-            }
-          })
-        );
+        /*
+         * Only fields BidiGenerateContentSetup actually declares. The API rejects the whole setup
+         * with close code 1007 for anything else (toolConfig, thinkingConfig) — verified against
+         * the provider: `Unknown name "toolConfig" at 'setup'`, and thinking levels are not
+         * supported by this Live model at all. Function calling works from `tools` alone.
+         */
+        socket.send(JSON.stringify(buildLiveSetup({ model, voiceName: cfg.voiceName, systemPrompt: agent })));
       });
 
-      socket.on('message', (raw: WebSocket.RawData) => this.onMessage(raw));
+      socket.on('message', (raw: WebSocket.RawData) => {
+        const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8');
+        if (text.includes('setupComplete')) {
+          setupAccepted = true;
+          this.attempts = 0;
+        }
+        this.onMessage(raw);
+      });
 
       socket.on('error', (err: Error) => {
         this.lastError = redact(err.message);
         logger.warn('voice socket error', { error: this.lastError });
       });
 
-      socket.on('close', () => {
+      socket.on('close', (code: number, reason: Buffer) => {
         if (this.heartbeat) clearInterval(this.heartbeat);
         this.socket = null;
+        const why = redact(reason?.toString('utf8') ?? '');
+        logger.warn('voice socket closed', { code, reason: why.slice(0, 240), setupAccepted });
+        if (why) this.lastError = why.slice(0, 400);
         if (this.state === 'CLOSED') return;
-        if (this.attempts < this.maxReconnects()) {
+        /*
+         * A rejected setup payload (1007), a bad key (1008/1003) or a missing model will fail the
+         * same way on every retry, so report the provider's own words instead of reconnecting
+         * forever behind a spinning "Connecting…" state.
+         */
+        const permanent = code === 1007 || code === 1008 || code === 1003 || /unknown name|not found|permission|invalid json/i.test(why);
+        if (!permanent && this.attempts < this.maxReconnects()) {
           this.attempts += 1;
           const delay = Math.min(30_000, 800 * 2 ** this.attempts) + Math.floor(Math.random() * 400);
           this.state = 'RECONNECTING';
@@ -531,14 +571,13 @@ export class VoiceService {
           setTimeout(() => void this.openSocket(), delay);
         } else {
           this.state = 'DEGRADED';
-          this.lastError = this.lastError ?? 'Live session closed and reconnect attempts were exhausted.';
+          this.lastError = this.lastError ?? (setupAccepted
+            ? 'Live session closed by the provider and reconnect attempts were exhausted.'
+            : 'Live session was rejected by the provider before setup completed.');
           this.publishState();
         }
       });
-      setTimeout(() => {
-        if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) resolve();
-        else resolve();
-      }, 1500);
+      setTimeout(() => resolve(), 1500);
     });
   }
 

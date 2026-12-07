@@ -488,7 +488,24 @@ export function createApp(services: Services): express.Express {
       res.status(403).json({ error: decision.reason });
       return;
     }
-    const report = services.knowledge.indexFolder(parsed.data.path, parsed.data.category);
+    /*
+     * An indexing failure used to escape as a bare 500, which the UI can only render as
+     * "Failed to load resource". The owner needs to know which path failed and why.
+     */
+    let report;
+    try {
+      report = services.knowledge.indexFolder(parsed.data.path, parsed.data.category);
+    } catch (err) {
+      const detail = (err as Error).message;
+      logger.warn('knowledge index failed', { path: parsed.data.path, error: detail });
+      res.status(400).json({
+        error: detail.includes('outside') || detail.includes('allowed') ? 'That path is outside the allowed roots.' : 'Indexing failed.',
+        detail,
+        path: parsed.data.path,
+        allowedRoots: services.env.allowedRoots
+      });
+      return;
+    }
     services.db.audit({ actor: 'user', action: 'KNOWLEDGE_INDEXED', capability: 'knowledge.index_folder', target: parsed.data.path, decision: 'ALLOW', detail: `${report.inserted} new / ${report.updated} updated` });
     res.json({ report, graph: services.knowledge.snapshot({ limitNodes: 1 }) });
   }));

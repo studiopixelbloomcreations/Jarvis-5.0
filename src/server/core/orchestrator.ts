@@ -784,9 +784,19 @@ export class Orchestrator {
     }
 
     const context = hits.map((h, i) => `[${i + 1}] ${h.title} (note ${h.noteId})\n${h.snippet}`).join('\n\n');
+    /*
+     * The owner's own words have to reach the worker. The instruction used to say "answer the user
+     * request" without ever including it, so the model replied "The request is not specified." and
+     * the adversarial reviewer correctly blocked the task.
+     */
+    const request = this.db.getTask(taskId)?.requestText?.trim() ?? '';
     const specialist = await runSpecialist(this.models, 'A13', {
       taskId,
-      instruction: 'Answer the user request using ONLY the numbered sources. Cite sources as [n]. If the sources do not answer it, say so plainly.',
+      instruction: [
+        request ? `Owner request:\n"""${request}"""` : 'The owner request is unavailable; say so instead of guessing.',
+        'Answer that request using ONLY the numbered sources.',
+        'Cite each claim as [n]. If the sources do not answer it, say so plainly and do not invent content. Keep it under 250 words.'
+      ].join('\n\n'),
       context
     });
     if (specialist.ok && specialist.text) {

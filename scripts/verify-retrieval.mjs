@@ -27,8 +27,9 @@ for (const q of questions) {
   const created = await post('/tasks', { text: q });
   const id = created.taskId ?? created.task?.id;
   let detail = null;
-  for (let i = 0; i < 40; i++) {
-    await new Promise((r) => setTimeout(r, 400));
+  // Real NIM turns take 10-30 s on this model; the old 16 s window reported RUNNING as a failure.
+  for (let i = 0; i < 120; i++) {
+    await new Promise((r) => setTimeout(r, 700));
     detail = await get(`/tasks/${id}`);
     if (['COMPLETE', 'BLOCKED', 'FAILED'].includes(detail.task?.status)) break;
   }

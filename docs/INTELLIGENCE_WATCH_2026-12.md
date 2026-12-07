@@ -136,7 +136,7 @@ note text, which are therefore not stored.
 |---|---|
 | `npx tsc --noEmit` | clean |
 | `npm run build` | clean |
-| `npx vitest run` | **132/132** tests, 17 files |
+| `npx vitest run` | **138/138** tests, 18 files |
 | `python3 scripts/validation-dataset/verify.py` | **19/19** checks, 5 pre-existing notes byte-for-byte unchanged |
 | `POST /api/watch/scan` | 111 scanned, 111 unchanged, 0 errors, 14 ms |
 | Contradiction scan, second run | 0 recorded (idempotent) |
@@ -158,3 +158,117 @@ Gemini Live **text** connectivity *is* verified from here: `gemini-3.8-live` + `
 Both provider keys are held only in the runtime vault / environment. They are not written to
 tracked files, logs or this report, `data/` is gitignored, and **both keys must be revoked by the
 owner now that verification is complete**.
+
+---
+
+# Follow-up: the two failures the owner reported
+
+Reported from the running UI: the galaxy showed **0 notes · 0 connections**, `POST /api/knowledge/index`
+returned **500**, and the Live voice modal never became usable. Both were reproduced and fixed.
+
+## 9. Live voice never established a session (close code 1007)
+
+`voice.start()` sent `toolConfig` and, depending on the configured thinking level, `thinkingConfig`
+inside `setup`. `BidiGenerateContentSetup` declares neither, so the endpoint rejected the whole
+payload:
+
+```
+wss://…BidiGenerateContent → CLOSED 1007
+Invalid JSON payload received. Unknown name "toolConfig" at 'setup': Cannot find field.
+```
+
+The socket then reconnected forever (each successful `open` reset the attempt counter), so the orb
+sat in `RECONNECTING`, `POST /api/voice/start` answered `ok:false`, and the modal had nothing real
+to report. Measured against the provider, one variant at a time:
+
+| Setup variant | Result |
+|---|---|
+| `tools` only (function declarations) | **setupComplete** |
+| `toolConfig` at `setup` | `CLOSED 1007 Unknown name "toolConfig" at 'setup'` |
+| `thinkingConfig` at `setup` | `CLOSED 1007 Unknown name "thinkingConfig" at 'setup'` |
+| `thinkingConfig` inside `generationConfig` | `CLOSED 1007 Thinking level is not supported for this model` |
+
+Fixes: the payload is now built by `buildLiveSetup()` and carries only declared fields; function
+calling works from `tools` alone; thinking levels are not sent at all for this model.
+`start()` now waits for `setupComplete` (15 s) and reports the true state, and a permanent rejection
+(1007/1008/1003) goes straight to `DEGRADED` with the provider's own words instead of looping.
+
+Verified on the live endpoint with the owner's temporary key:
+
+```
+POST /api/voice/start → {"ok":true,"detail":"Live session ready.",
+                         "voice":{"state":"LISTENING","liveModelId":"gemini-3.8-live","voiceName":"Charon"}}
+orb title: Voice: LISTENING      footer: voice listening
+diagnostic: HEALTHY — textConnectivity true, audioConnectivity true,
+            44160 bytes of audio/pcm;rate=24000, clean close 1000
+```
+
+`tests/live-setup.test.ts` (6 assertions) pins the payload shape so this cannot regress.
+`audio-input` remains SKIPPED: the sandbox has no microphone.
+
+## 10. LEARN failed with a bare 500 and the galaxy stayed empty
+
+Three separate causes:
+
+1. **Missing workspace roots.** `watcher.ts` skips a root that does not exist, so a fresh install (or
+   a moved data directory) showed `MONITORING DEGRADED` and had nothing to index. The server now
+   creates every configured root at startup and logs it.
+2. **`/api/knowledge/index` had no error path.** Any failure inside `indexFolder` escaped as HTTP 500
+   with an empty body — the browser can only render "Failed to load resource". It now answers 400
+   with `{ error, detail, path, allowedRoots }`, and the renderer surfaces `detail` (previously
+   dropped by the API helper).
+3. **An empty database over real notes stayed empty.** On first start with zero notes and Markdown
+   already on disk, the configured roots are indexed once. Nothing is invented: files only.
+
+First-run proof in an isolated data directory (`JARVIS_DATA_DIR=/tmp/fresh2`, 3 real notes copied
+in):
+
+```
+first-run index completed  root=/tmp/fresh2/workspace  inserted=3  updated=0  errors=0
+/api/status → notes: 3   nodes: 3
+```
+
+And a bad path now reports itself instead of throwing:
+
+```
+POST /api/knowledge/index {"path":"C:\\Users\\thenu\\Jarvis 5.0.1\\data\\workspace"} → 400
+{"error":"Indexing failed.","detail":"Path does not exist: …","allowedRoots":["…","…"]}
+```
+
+The same run in the browser: header `111 notes · 271 connections`, LEARN → 200, no console errors.
+
+## 11. Two more defects found while re-running the suites
+
+* **The answer composer never received the request.** `modelAnswer()` told the worker to "answer the
+  user request" without including it, so the model replied *"The request is not specified."* (29
+  characters) and G3 correctly blocked the task. The owner's text is now passed in, with the
+  citation rule and a 250-word bound. Answers are grounded and cited, e.g. *"The Backup and Restore
+  Runbook states that verification of a backup is performed using an integrity check [3]…"*.
+* **The G3 reviewer could not see the answer.** Its digest carried step summaries and evidence
+  titles only, so it repeatedly failed valid work with *"the answer content is not provided"*. The
+  digest now includes each step's output and the evidence bodies.
+
+Two verification scripts were also destroying the owner's credential: `e2e-browser.mjs` stored and
+then deleted `nvidia-nim-primary`, and `e2e-orchestration.mjs` overwrote it with a stub and deleted
+it afterwards. Both now detect an existing credential and skip the destructive half, asserting
+instead that the vault is exactly as they found it.
+
+## 12. Clean re-run after these changes
+
+| Check | Result |
+|---|---|
+| `npx tsc --noEmit` | clean |
+| `npm run build` | clean |
+| `npx vitest run` | **138/138** (18 files) |
+| `node scripts/verify-retrieval.mjs` | **28/28** |
+| `node scripts/verify-validation.mjs` | **30/30** |
+| `node scripts/verify-mcp.mjs` | **19/19** |
+| `node scripts/e2e-orchestration.mjs` | **16/16** (stub section skipped, real brain used) |
+| `PLAYWRIGHT_PATH=… npm run verify:browser` | **21/21** |
+| `npm run config:check` | CONFIGURED |
+| `POST /api/voice/start` | `ok:true`, state LISTENING |
+
+Harness corrections made along the way: `verify-retrieval.mjs` polled for 16 s and reported a
+running task as a failure (real NIM turns take 10–30 s; the window is now 84 s), and both
+`verify-validation.mjs` and `e2e-browser.mjs` asserted corpus counts hardcoded to the 55-note
+dataset (`Science = 6`, `60 notes`); they now compare against the server's own totals.

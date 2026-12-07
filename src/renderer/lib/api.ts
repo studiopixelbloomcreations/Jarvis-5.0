@@ -39,8 +39,9 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const text = await res.text();
   const data = text ? (JSON.parse(text) as unknown) : null;
   if (!res.ok) {
-    const body = data as { error?: string; issues?: string[]; hint?: string } | null;
-    const message = body?.error ?? `HTTP ${res.status}`;
+    const body = data as { error?: string; detail?: string; issues?: string[]; hint?: string } | null;
+    // `detail` carries the provider/filesystem explanation; without it a failure is just "HTTP 400".
+    const message = [body?.error ?? `HTTP ${res.status}`, body?.detail].filter(Boolean).join(' — ');
     throw new ApiError(message, res.status, body?.issues ?? [], body?.hint);
   }
   return data as T;

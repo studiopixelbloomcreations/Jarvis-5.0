@@ -97,7 +97,11 @@ h('6. note listing and filters');
 const all = (await call('GET', '/notes')).json;
 ok('notes listing returns the corpus', all.total >= 55, `${all.total} notes`);
 const sci = (await call('GET', '/notes?category=Science')).json;
-ok('category filter', sci.total === 6, `Science = ${sci.total}`);
+// The corpus grows with whatever the owner indexes, so the filter is checked against the server's
+// own category totals instead of a count that was only correct for the 55-note dataset.
+const caps = (await call('GET', '/status')).json.caps;
+const scienceTotal = caps.categories.find((c) => c.name === 'Science')?.count ?? -1;
+ok('category filter', sci.total === scienceTotal && sci.total > 0 && sci.total < all.total, `Science = ${sci.total} (status says ${scienceTotal}, corpus ${all.total})`);
 const tagged = (await call('GET', '/notes?tag=checklist')).json;
 ok('tag filter', tagged.total >= 3, `tag checklist = ${tagged.total}`);
 
