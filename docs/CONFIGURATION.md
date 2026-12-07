@@ -69,6 +69,41 @@ voice name, low-power default, galaxy node cap, platform, feature flags). It is 
 accident. Tokens, keys and database paths never appear in the bundle, in responses, in logs or in
 error messages; the log redactor strips anything that looks like a credential.
 
+## Filling in your own `.env`
+
+`config:check` already reports **CONFIGURED** with an empty `.env`, because every secret falls back
+to a sealed local secret (generated token file, generated vault key) and every optional feature
+reports `CONFIGURATION_REQUIRED` instead of failing. Editing `.env` is about *turning features on*,
+not about making the app start.
+
+What to fill, in order of usefulness:
+
+| Variable | Minimum | What it unlocks | If you leave it empty |
+|---|---|---|---|
+| `JARVIS_AUTH_TOKEN` | 16 characters | a fixed owner token you choose instead of the generated one in `data/token.txt` | the app generates and stores one (mode 0600) |
+| `JARVIS_VAULT_KEY` | 32 characters | a vault passphrase you control | a random key is generated in `data/vault.key`; **changing it later makes existing vault entries unreadable** |
+| `GOOGLE_GEMINI_API_KEY` | — | Gemini text + **Gemini Live audio / Charon voice** | voice stays `CONFIGURATION_REQUIRED` |
+| `JARVIS_GEMINI_LIVE_MODEL_ID` | — | the exact Live model id (a voice name is not a model id) | voice stays `CONFIGURATION_REQUIRED` |
+| `NVIDIA_NIM_API_KEY` | — | NIM workers (synthesis, research briefs) | answers stay extractive and say so |
+| `JARVIS_NIM_MODEL_ID` | — | the exact NIM model id for that key | workers stay `CONFIGURATION_REQUIRED` |
+| `JARVIS_BRAVE_API_KEY` | — | web search in research tasks | research reports `CREDENTIAL_MISSING` |
+
+Rules that matter:
+
+* A malformed value is **rejected, not replaced**. A 12-character `JARVIS_AUTH_TOKEN` makes
+  `config:check` exit with `ACTION REQUIRED` and `INVALID … (12 chars)`; the app will not start on a
+  configuration it cannot honour.
+* Secrets are only ever shown as `•••••• (N chars)`. `config:check` never prints a value.
+* Provider keys in `.env` are labelled *development bootstrap*; the vault is the recommended home for
+  anything long-lived.
+* After editing `.env`, **restart the app** — configuration is read once at startup — then re-run
+  `npm run config:check`. Nothing else is needed; no file is regenerated and no migration runs.
+
+```bash
+npm run config:check     # expect: RESULT: CONFIGURED
+npm run start            # or: node dist/server/src/server/index.js
+```
+
 ## Where `.env` lives
 
 `.env` sits next to `package.json`, is listed in `.gitignore`, and is never read by the frontend
