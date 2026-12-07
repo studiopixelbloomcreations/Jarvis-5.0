@@ -143,3 +143,34 @@ automatically and re-runs the gates. If it persists, re-index from the app (**LE
 ## Sync to GitHub asks for credentials
 
 `docs/GITHUB_SYNC.md` — set `GITHUB_TOKEN` or add the deploy key in `~/.ssh/jarvis_deploy.pub`.
+
+## `jarvis` rebuilt when nothing important changed, or refuses to start
+
+`node scripts/jarvis.mjs --check` prints the decision and the reason, without changing anything:
+
+```json
+{ "changed": false, "needBuild": false, "reasons": [], "listener": { "listening": true, "sameProject": true } }
+```
+
+- The fingerprint covers `src/`, `scripts/`, `package.json`, lockfile, tsconfigs, vite config. It
+  **excludes** `data/`, `dist/`, `node_modules/`, `*.sqlite*`, `*.log`, `.env` and notes. Editing a note,
+  a database or a log therefore never triggers a rebuild.
+- “artifacts older than the last build” means a build finished without rewriting an artifact: run
+  `node scripts/jarvis.mjs --force` once.
+- If the port is held by a process that is **not** this project, the launcher refuses to kill it:
+  `port 4173 is held by a process that is not this project (dataDir=…); refusing to kill it`. Set
+  `JARVIS_PORT` or stop that process yourself.
+- A failed build rolls back to the previous artifact set under `data/launcher/artifacts/` and does not
+  touch the running server.
+
+## A skill refuses to run
+
+That is the design. `GET /api/skills` shows the stage each skill reached. Only `PUBLISHED` skills run;
+`POST /api/skills/:id/test` re-runs the sandbox suite, `POST /api/skills/:id/verify` re-checkes the test
+evidence, and only then does `POST /api/skills/:id/publish` succeed.
+
+## A recovery row is stuck in ESCALATED
+
+The attempt budget (`JARVIS_AGENT_MAX_RETRIES`) was exhausted, or the same failure signature had already
+failed. The row names the exact blocker in `detail`. Fix the cause, then re-run the original request —
+escalations are never silently retried in a loop.

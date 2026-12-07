@@ -390,3 +390,27 @@ The failed start had already seeded the database, so after `npm run stop` + `npm
 | `0 notes · 0 connections` | **55 notes**, 10 categories | bundled corpus was indexed during that start |
 | `Indexed 0 files` on LEARN | `Indexed 55 files … 55 in <repo>/test-data/jarvis-validation` | LEARN now walks every allowed root |
 | Live modal unusable | `No Google Gemini credential in the vault. Add it in Settings → Models & Credentials.` | the vault on that machine is empty; keys are never shipped |
+
+## 15. Self-evolution layer — the two uploaded failures and what replaced them (2026-12-07)
+
+Both uploaded task results failed for the same structural reason: a specialist was a single text
+completion, so it described running `fs.list`/`fs.read` and invented the output. The reviewer refused to
+approve (correctly) and the task ended `PARTIAL` with nothing created.
+
+The replay of the same request against the real provider now ends `COMPLETE` with real evidence:
+
+| Step | Observation |
+| --- | --- |
+| `fs.list` | first call rejected by schema (`path: Required`), corrected to `{path:"."}` → listed the workspace |
+| `fs.write` | `Wrote 11 bytes to /home/user/jarvis/data/workspace/my_jarvis` |
+| conclusion | cites the real tool results |
+| review | `approved:true, confidence HIGH, unsupportedClaims: []` |
+| gates | G1–G4 PASS |
+| disk | the file exists with the written content |
+
+New subsystems (all with runtime evidence, see `docs/SUPREME_5.0_REPORT.md`): tool-executing agent runtime,
+persistent failure memory, dynamic agent registry (≤100 direct subagents), declarative skill engine with
+sandboxed tests and a publish gate, durable recovery with backoff + escalation and boot resume, an
+Evolution panel in the existing UI, and a `jarvis` launcher driven by a source fingerprint rather than Git.
+
+Registers: `docs/FAILURE_ANALYSIS.md`, `docs/REQUIREMENT_TRACEABILITY.md`, `docs/scenario-results.json`.

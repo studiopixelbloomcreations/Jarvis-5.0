@@ -110,7 +110,11 @@ export class RecoveryEngine {
    */
   enqueue(taskId: string, stepKey: string | null, failure: FailureRecord): RecoveryRecord {
     const known = this.failures.knownFix({ category: failure.category, message: failure.message, toolOrSkill: failure.toolOrSkill ?? undefined });
-    const prior = this.failures.similar({ category: failure.category, message: failure.message, toolOrSkill: failure.toolOrSkill ?? undefined });
+    // Count earlier *unresolved* occurrences of the same signature, never the record we were just
+    // handed: otherwise a max-attempts setting of 1 would escalate on the very first failure.
+    const prior = this.failures
+      .similar({ category: failure.category, message: failure.message, toolOrSkill: failure.toolOrSkill ?? undefined })
+      .filter((p) => p.id !== failure.id);
     const exhausted = prior.filter((p) => !p.resolved).length >= this.maxAttempts;
     const strategy = known
       ? `reuse-known-fix:${known.id}`

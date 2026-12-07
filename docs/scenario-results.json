@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-07T20:02:45.952Z",
+  "at": "2026-12-07T20:29:46.377Z",
   "base": "http://localhost:4173/api",
   "pass": 30,
   "fail": 0,
@@ -9,13 +9,13 @@
       "id": "S01",
       "label": "failure memory is queryable",
       "pass": true,
-      "detail": "6 record(s), stats={\"total\":6,\"unresolved\":6,\"recurring\":1,\"byCategory\":[{\"category\":\"TOOL_ERROR\",\"count\":3},{\"category\":\"SKILL_FAILURE\",\"count\":2},{\"category\":\"AGENT_FAILURE\",\"count\":1}]}"
+      "detail": "9 record(s), stats={\"total\":9,\"unresolved\":9,\"recurring\":1,\"byCategory\":[{\"category\":\"SKILL_FAILURE\",\"count\":4},{\"category\":\"TOOL_ERROR\",\"count\":3},{\"category\":\"PERMISSION\",\"count\":1},{\"category\":\"AGENT_FAILURE\",\"count\":1}]}"
     },
     {
       "id": "S02",
       "label": "failures carry a root cause or explain its absence",
       "pass": true,
-      "detail": "1 annotated"
+      "detail": "2 annotated"
     },
     {
       "id": "S03",
@@ -27,7 +27,7 @@
       "id": "S04",
       "label": "recurrence is detected rather than duplicated blindly",
       "pass": true,
-      "detail": "1 recurring, 6 unresolved"
+      "detail": "1 recurring, 9 unresolved"
     },
     {
       "id": "S05",
@@ -45,13 +45,13 @@
       "id": "S07",
       "label": "an owner can create an agent",
       "pass": true,
-      "detail": "agent_c3422a5e-5"
+      "detail": "agent_9721e726-c"
     },
     {
       "id": "S08",
       "label": "a parent agent can spawn a subagent",
       "pass": true,
-      "detail": "agent_c2dfd9e0-c"
+      "detail": "agent_a10565f3-d"
     },
     {
       "id": "S09",
@@ -69,7 +69,7 @@
       "id": "S11",
       "label": "duplicate names under the same parent are rejected",
       "pass": true,
-      "detail": "An agent named \"Coordinator 1796673761073\" already exists under that parent."
+      "detail": "An agent named \"Coordinator 1796675378849\" already exists under that parent."
     },
     {
       "id": "S12",
@@ -105,7 +105,7 @@
       "id": "S17",
       "label": "agent statistics count real tool calls",
       "pass": true,
-      "detail": "{\"runs\":1,\"completed\":1,\"failed\":0,\"toolCalls\":2,\"lastRunAt\":\"2026-12-07T20:02:41.112Z\",\"lastError\":null}"
+      "detail": "{\"runs\":1,\"completed\":1,\"failed\":0,\"toolCalls\":2,\"lastRunAt\":\"2026-12-07T20:29:38.890Z\",\"lastError\":null}"
     },
     {
       "id": "S18",
@@ -117,7 +117,7 @@
       "id": "S19",
       "label": "a skill is built through the lifecycle",
       "pass": true,
-      "detail": "status=VERIFIED id=skl_17280dab-2"
+      "detail": "status=VERIFIED id=skl_373dbe12-c"
     },
     {
       "id": "S20",
@@ -129,7 +129,7 @@
       "id": "S21",
       "label": "an unpublished skill refuses to run",
       "pass": true,
-      "detail": "Skill \"Write marker 1796673765900\" is VERIFIED; only a PUBLISHED skill may run."
+      "detail": "Skill \"Write marker 1796675386327\" is VERIFIED; only a PUBLISHED skill may run."
     },
     {
       "id": "S22",
@@ -183,7 +183,7 @@
       "id": "S30",
       "label": "transparency endpoint aggregates everything",
       "pass": true,
-      "detail": "{\"f\":9,\"a\":20,\"s\":6,\"r\":0}"
+      "detail": "{\"f\":12,\"a\":20,\"s\":9,\"r\":0}"
     }
   ]
 }
