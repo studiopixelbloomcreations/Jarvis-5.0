@@ -72,7 +72,8 @@ npm run doctor                  # broader preflight; shows which keys the file s
 ```
 
 Full reference — every variable, its group, its validation rule and what may reach the browser:
-[docs/CONFIGURATION.md](docs/CONFIGURATION.md). Only `src/server/core/config.ts` reads
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md), and the complete per-variable reference with where
+each credential comes from: [docs/ENV_REFERENCE.md](docs/ENV_REFERENCE.md). Only `src/server/core/config.ts` reads
 `process.env`; `npm run config:check` fails the build if a second reader appears.
 
 ## First five minutes
