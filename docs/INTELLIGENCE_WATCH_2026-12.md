@@ -272,3 +272,70 @@ Harness corrections made along the way: `verify-retrieval.mjs` polled for 16 s a
 running task as a failure (real NIM turns take 10–30 s; the window is now 84 s), and both
 `verify-validation.mjs` and `e2e-browser.mjs` asserted corpus counts hardcoded to the 55-note
 dataset (`Science = 6`, `60 notes`); they now compare against the server's own totals.
+
+---
+
+# 13. Why a fresh instance still showed an empty galaxy
+
+The second report looked identical to the first — `0 notes · 0 connections`, `Indexed 0 files (0 new,
+0 updated)`, `voice unconfigured`. It was **not** the same bug: it was a *fresh instance* with an
+empty data directory. Reproduced from a clean clone:
+
+```
+git clone … && (no data/ directory — it is gitignored)
+/api/status  → notes: 0   voice: UNCONFIGURED   brain: false
+POST /api/knowledge/index {path:"<repo>/data/workspace"} → scanned 0
+```
+
+That is exactly the screenshot: the workspace root exists, is empty, and there is nothing to index,
+so the toast honestly reports `Indexed 0 files`. No credentials exist in a fresh vault either,
+which is why the orb reads UNCONFIGURED while the *other* running instance (the one holding the
+owner's keys and 111 notes) reports `LISTENING`.
+
+Two product changes so this state can no longer look like a broken app:
+
+1. **First run indexes the bundled corpus.** If the database has no notes, the committed corpus in
+   `test-data/jarvis-validation/` (55 real Markdown notes, already in the repository) is indexed and
+   declared as an allowed root. Nothing is generated — the log says exactly what happened:
+   ```
+   first run: indexed the bundled sample corpus  root=…/test-data/jarvis-validation  inserted=55  errors=0
+   ```
+2. **LEARN indexes every allowed root**, not just the first one, and the response names each root and
+   every failure. The empty state now lists the roots that were searched instead of saying "press
+   LEARN" when LEARN would find nothing.
+
+Verified on a genuinely fresh clone (`/tmp/clone-fresh`, no `data/`, no `.env`, no keys), driven
+through the real UI with Chromium:
+
+```
+header: 55 notes · 89 connections        10 categories, 88 edges, galaxy rendered
+empty state shown: false                 voice: unconfigured (no credentials in this vault)
+POST /api/knowledge/index-all → scanned 111, roots: data/workspace 56, test-data 55, failures 0
+```
+
+## 13.1 What this means for the two running instances
+
+| Instance | Notes | Voice | Why |
+|---|---|---|---|
+| This sandbox (`:4173`), keys in the vault | 111 | `LISTENING` | owner keys stored, corpus + validation dataset indexed |
+| A fresh clone / fresh sandbox | 55 (bundled corpus, after this change) | `UNCONFIGURED` | a vault never leaves its machine — the keys are not shipped, and must not be |
+
+The Live session fix from §9 is in the code either way; the modal only opens a session where the
+Gemini credential exists. Store it in that instance (Settings → models → Gemini, or
+`JARVIS_GEMINI_API_KEY` before start) and it will reach `LISTENING`:
+
+```
+POST /api/voice/start → {"ok":true,"detail":"Live session ready.","voice":{"state":"LISTENING"}}
+```
+
+## 13.2 Re-run after these changes
+
+| Check | Result |
+|---|---|
+| `npx tsc --noEmit` | clean |
+| `npm run build` | clean |
+| `npx vitest run` | **138/138** |
+| `PLAYWRIGHT_PATH=… npm run verify:browser` | **21/21** |
+| Fresh clone, real UI | **55 notes · 89 connections**, galaxy rendered |
+| `POST /api/knowledge/index-all` on this instance | scanned 111, failures 0 |
+| `POST /api/voice/start` on this instance | `ok:true`, `LISTENING` |

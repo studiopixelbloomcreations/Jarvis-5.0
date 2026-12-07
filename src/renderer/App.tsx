@@ -250,12 +250,17 @@ export default function App(): JSX.Element {
   };
 
   const onLearn = async (): Promise<void> => {
-    const root = status?.allowedRoots?.[0];
-    if (!root) return;
+    if (!status) return;
     setLearnBusy(true);
     try {
-      const r = await post<{ report: { scanned: number; inserted: number; updated: number; removed: number; errors: string[] } }>('/api/knowledge/index', { path: root });
-      setToast(`Indexed ${r.report.scanned} files (${r.report.inserted} new, ${r.report.updated} updated).`);
+      const r = await post<{ report: { scanned: number; inserted: number; updated: number; removed: number; roots: Array<{ rootPath: string; scanned: number; errors: string[] }>; failures: Array<{ path: string; detail: string }> } }>('/api/knowledge/index-all', {});
+      const where = r.report.roots.filter((x) => x.scanned > 0).map((x) => `${x.scanned} in ${x.rootPath}`).join(', ');
+      const failed = r.report.failures.length ? ` · ${r.report.failures.map((f) => `${f.path}: ${f.detail}`).join(' · ')}` : '';
+      setToast(
+        r.report.scanned === 0
+          ? `No Markdown found in ${r.report.roots.length} allowed root(s) — add notes or point Settings → Knowledge at a folder.${failed}`
+          : `Indexed ${r.report.scanned} files (${r.report.inserted} new, ${r.report.updated} updated)${where ? ` — ${where}` : ''}.${failed}`
+      );
       await loadGraph(query, activeCategory);
       await loadStatus();
     } catch (e) {
@@ -409,7 +414,7 @@ export default function App(): JSX.Element {
               <p className="hint">
                 {query
                   ? `No indexed note matches “${query}”${activeCategory ? ` in ${activeCategory}` : ''}. Clear the search box or widen the filter. Nothing is shown that is not in the index.`
-                  : 'No notes are indexed yet. Press LEARN to index the workspace root, or index a folder from Settings → Knowledge. The galaxy only renders real persisted notes.'}
+                  : `No notes are indexed yet. LEARN indexes every allowed root (${(status?.allowedRoots ?? []).join(', ') || 'none configured'}). If that folder is empty, add Markdown files or point Settings → Knowledge at a folder that has some. The galaxy only renders real persisted notes.`}
               </p>
             </div>
           </div>

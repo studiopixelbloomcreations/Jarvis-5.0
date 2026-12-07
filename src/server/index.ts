@@ -90,6 +90,31 @@ for (const root of services.env.allowedRoots) {
   }
 }
 
+/*
+ * A fresh install has an empty data directory (`data/` is gitignored), so the galaxy was empty and
+ * LEARN reported "Indexed 0 files" — indistinguishable from a broken app. The bundled corpus that
+ * ships with the repository is real Markdown, so a first run indexes it and the galaxy has content
+ * the owner can click. Nothing is generated: these are the committed notes in test-data/.
+ */
+const bundledSamples = path.join(process.cwd(), 'test-data', 'jarvis-validation');
+if (services.db.listNotes(1).length === 0 && fs.existsSync(bundledSamples) && fs.statSync(bundledSamples).isDirectory()) {
+  if (!services.env.allowedRoots.includes(bundledSamples)) {
+    // The path guard only indexes inside a declared root, so the sample corpus is declared here.
+    services.env.allowedRoots.push(bundledSamples);
+  }
+  try {
+    const report = services.knowledge.indexFolder(bundledSamples);
+    logger.info('first run: indexed the bundled sample corpus', {
+      root: bundledSamples,
+      inserted: report.inserted,
+      errors: report.errors.length,
+      note: 'these are the committed notes in test-data/jarvis-validation, not generated content'
+    });
+  } catch (err) {
+    logger.warn('first run: sample corpus could not be indexed', { error: (err as Error).message });
+  }
+}
+
 // Work that was running when the process died is retried, not lost.
 const requeuedKnowledgeWork = services.db.requeueRunning();
 if (requeuedKnowledgeWork > 0) logger.info('requeued interrupted knowledge work', { count: requeuedKnowledgeWork });
@@ -136,6 +161,7 @@ const reconciled = services.knowledge.reconcileMissing();
  * at real notes. Index them once so the galaxy is not empty — real files only, nothing invented.
  */
 if (services.db.listNotes(1).length === 0) {
+  // Only reached when the repository ships no sample corpus either.
   for (const root of services.env.allowedRoots) {
     try {
       if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) continue;

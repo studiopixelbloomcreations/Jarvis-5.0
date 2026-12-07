@@ -510,6 +510,27 @@ export function createApp(services: Services): express.Express {
     res.json({ report, graph: services.knowledge.snapshot({ limitNodes: 1 }) });
   }));
 
+  /*
+   * LEARN used to post the first allowed root only, so a click on an empty workspace reported
+   * "Indexed 0 files (0 new, 0 updated)" while other configured roots held real notes.
+   */
+  api.post('/knowledge/index-all', (_req, res) => {
+    const reports: Array<Record<string, unknown>> = [];
+    const failures: Array<{ path: string; detail: string }> = [];
+    let scanned = 0, inserted = 0, updated = 0, removed = 0, links = 0;
+    for (const root of services.env.allowedRoots) {
+      try {
+        const report = services.knowledge.indexFolder(root);
+        reports.push({ rootPath: report.rootPath, scanned: report.scanned, inserted: report.inserted, updated: report.updated, skipped: report.skipped.length, errors: report.errors });
+        scanned += report.scanned; inserted += report.inserted; updated += report.updated; removed += report.removed; links += report.links;
+      } catch (err) {
+        failures.push({ path: root, detail: (err as Error).message });
+      }
+    }
+    services.db.audit({ actor: 'user', action: 'KNOWLEDGE_INDEXED', capability: 'knowledge.index_folder', target: services.env.allowedRoots.join(', '), decision: failures.length ? 'ALLOW' : 'ALLOW', detail: `${inserted} new / ${updated} updated across ${reports.length} root(s)` });
+    res.json({ report: { scanned, inserted, updated, removed, links, roots: reports, failures }, graph: services.knowledge.snapshot({ limitNodes: 1 }) });
+  });
+
   api.post('/knowledge/search', (req, res) => {
     const parsed = SearchQuerySchema.safeParse(req.body);
     if (!parsed.success) {
