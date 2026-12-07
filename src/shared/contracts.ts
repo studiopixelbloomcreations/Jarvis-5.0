@@ -265,11 +265,54 @@ export const IndexFolderSchema = z.object({
   category: z.string().min(1).max(40).optional()
 });
 
+/**
+ * A credential id is normalised, never rejected for cosmetics: the owner may type
+ * "Nvidia", "nvidia nim" or "NVIDIA NIM" and it is mapped onto the canonical id a
+ * profile actually references (`nvidia-nim-primary`). Rejecting a capital letter
+ * was a real defect reported from the field.
+ */
 export const CredentialUpsertSchema = z.object({
-  id: z.string().regex(/^[a-z0-9][a-z0-9._-]{2,60}$/),
-  label: z.string().min(1).max(80),
-  value: z.string().min(1).max(4000)
+  id: z.string().trim().min(1).max(80),
+  label: z.string().trim().min(1).max(80),
+  value: z.string().trim().min(1).max(4000)
 });
+
+/** Canonical credential ids used by the shipped model profiles. */
+export const CREDENTIAL_ALIASES: Record<string, string> = {
+  nvidia: 'nvidia-nim-primary',
+  'nvidia-nim': 'nvidia-nim-primary',
+  'nvidia-nim-api': 'nvidia-nim-primary',
+  'nvidia-api': 'nvidia-nim-primary',
+  'nvidia-nim-key': 'nvidia-nim-primary',
+  'nvidia key': 'nvidia-nim-primary',
+  'nvidia-nim-primary': 'nvidia-nim-primary',
+  nim: 'nvidia-nim-primary',
+  nemotron: 'nvidia-nim-primary',
+  google: 'google-gemini-primary',
+  gemini: 'google-gemini-primary',
+  'gemini-live': 'google-gemini-primary',
+  'google-gemini': 'google-gemini-primary',
+  'google-api': 'google-gemini-primary',
+  'google-gemini-api': 'google-gemini-primary',
+  'google-gemini-primary': 'google-gemini-primary',
+  brave: 'brave-search',
+  'brave-api': 'brave-search',
+  'brave-search': 'brave-search'
+};
+
+/** Lowercases, trims and maps an owner-typed credential id onto its canonical form. */
+export function normaliseCredentialId(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._ -]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (CREDENTIAL_ALIASES[cleaned]) return CREDENTIAL_ALIASES[cleaned];
+  const slug = cleaned.replace(/[ .]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+  if (CREDENTIAL_ALIASES[slug]) return CREDENTIAL_ALIASES[slug];
+  return slug.slice(0, 60) || 'credential';
+}
 
 export const ModelProfileUpdateSchema = z.object({
   profileId: z.string().regex(/^[a-z0-9][a-z0-9._-]{1,60}$/),

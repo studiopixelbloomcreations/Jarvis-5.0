@@ -10,6 +10,7 @@ import {
   CaptureSchema,
   ConfirmDecisionSchema,
   CredentialUpsertSchema,
+  normaliseCredentialId,
   IndexFolderSchema,
   McpRegisterSchema,
   MemoryUpdateSchema,
@@ -442,6 +443,45 @@ export function createApp(services: Services): express.Express {
     res.json({ registry, brain: services.brain.status() });
   }));
 
+  /* Set the one central-brain model id from the UI (persisted; no .env edit needed). */
+  api.post('/orchestration/brain', (req, res) => {
+    const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId.trim() : '';
+    const effort = typeof req.body?.reasoningEffort === 'string' ? req.body.reasoningEffort : undefined;
+    if (!modelId || /^SET_/.test(modelId) || modelId.length > 200) {
+      res.status(400).json({ error: 'A real model id is required (not a SET_ placeholder).', issues: ['modelId: must be the provider’s exact API id'] });
+      return;
+    }
+    if (effort && !['none', 'medium', 'high'].includes(effort)) {
+      res.status(400).json({ error: 'reasoningEffort must be none, medium or high.' });
+      return;
+    }
+    const profiles = services.models.profiles().filter((p) => p.endpointType === 'NVIDIA_NIM');
+    const previous = services.brain.mainModel();
+    services.db.setSetting('nim.mainModel', modelId);
+    // Every NIM profile that was on the old brain (or a placeholder) follows the new one.
+    const updated = profiles
+      .filter((p) => p.modelId === previous || /^SET_/.test(p.modelId))
+      .map((p) => p.profileId);
+    for (const profileId of updated) services.db.updateModelProfile(profileId, { modelId });
+    if (effort) services.db.setSetting('nim.reasoningEffort', effort);
+    services.db.audit({ actor: 'user', action: 'BRAIN_MODEL_SET', target: modelId, decision: 'ALLOW', detail: `profiles updated: ${updated.join(', ') || 'none'}` });
+    res.json({ ok: true, mainModel: modelId, previous, updatedProfiles: updated, brain: services.brain.status() });
+  });
+
+  /* Set the Gemini Live model id and the voice name from the UI. */
+  api.post('/orchestration/voice', (req, res) => {
+    const liveModelId = typeof req.body?.liveModelId === 'string' ? req.body.liveModelId.trim() : '';
+    const voiceName = typeof req.body?.voiceName === 'string' ? req.body.voiceName.trim() : '';
+    if (!liveModelId || /^SET_/.test(liveModelId) || liveModelId.length > 200) {
+      res.status(400).json({ error: 'A real Gemini Live model id is required.' });
+      return;
+    }
+    services.db.updateModelProfile('gemini.live', { modelId: liveModelId });
+    if (voiceName) services.db.setSetting('voice.voiceName', voiceName);
+    services.db.audit({ actor: 'user', action: 'VOICE_MODEL_SET', target: liveModelId, decision: 'ALLOW', detail: voiceName ? `voice ${voiceName}` : 'voice unchanged' });
+    res.json({ ok: true, voice: services.voice.status(), config: services.voice.config() });
+  });
+
   api.get('/orchestration/roles', (_req, res) =>
     res.json({
       roles: ROLE_CATALOGUE.map((r) => ({
@@ -476,12 +516,38 @@ export function createApp(services: Services): express.Express {
   api.post('/credentials', (req, res) => {
     const parsed = CredentialUpsertSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid credential payload.' });
+      // Say exactly what is wrong instead of one opaque sentence.
+      res.status(400).json({
+        error: 'That credential could not be stored.',
+        issues: parsed.error.issues.map((i) => `${i.path.join('.') || 'field'}: ${i.message}`),
+        hint: 'Required: an id (anything recognisable, e.g. Nvidia), a label, and the secret value.'
+      });
       return;
     }
-    services.vault.set(parsed.data.id, parsed.data.label, parsed.data.value);
-    services.db.audit({ actor: 'user', action: 'CREDENTIAL_STORED', target: parsed.data.id, decision: 'ALLOW', detail: 'value encrypted in vault; never logged' });
-    res.json({ ok: true, credentials: services.vault.list() });
+    const requestedId = parsed.data.id;
+    const id = normaliseCredentialId(requestedId);
+    services.vault.set(id, parsed.data.label, parsed.data.value);
+    services.db.audit({ actor: 'user', action: 'CREDENTIAL_STORED', target: id, decision: 'ALLOW', detail: 'value encrypted in vault; never logged' });
+
+    // Which profiles does this credential now satisfy? This is what turns a
+    // stored key into a working provider, so the owner must see it.
+    const profiles = services.models.profiles();
+    const affects = profiles.filter((p) => p.credentialRef === id).map((p) => p.profileId);
+    const unmatched = affects.length === 0;
+    res.json({
+      ok: true,
+      id,
+      requestedId,
+      mappedFrom: id === requestedId ? undefined : requestedId,
+      affects,
+      detail: unmatched
+        ? `Stored as "${id}", but no model profile references that id. Use ${profiles
+            .map((p) => p.credentialRef)
+            .filter((v, i, a) => a.indexOf(v) === i)
+            .join(' / ')} or set the profile's credential ref to "${id}".`
+        : `Stored as "${id}"; used by ${affects.join(', ')}.`,
+      credentials: services.vault.list()
+    });
   });
   api.delete('/credentials/:id', (req, res) => {
     const ok = services.vault.remove(String(req.params.id));

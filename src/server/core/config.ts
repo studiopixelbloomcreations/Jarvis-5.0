@@ -286,7 +286,15 @@ export function resolveEnvironment(options: { skipFile?: boolean } = {}): Resolv
   const diagnostics: VarDiagnostic[] = [];
 
   for (const spec of ENV_SPECS) {
-    const raw = process.env[spec.key];
+    const original = process.env[spec.key];
+    /**
+     * An `.env` copied from an older release carries `SET_VALIDATED_…` sentinels.
+     * They are not values: treating them as "provided" is what left every model
+     * profile stuck on CONFIGURATION_REQUIRED in the field. A sentinel now means
+     * "unset", so the shipped default applies and the app configures itself.
+     */
+    const sentinel = typeof original === 'string' && /^SET_/.test(original.trim());
+    const raw = sentinel ? undefined : original;
     const provided = raw !== undefined && raw !== '';
     const { value, problem } = validate(spec, raw);
     values[spec.key] = value;
@@ -296,6 +304,11 @@ export function resolveEnvironment(options: { skipFile?: boolean } = {}): Resolv
     if (problem) {
       status = 'INVALID';
       detail = problem;
+    } else if (sentinel) {
+      status = spec.default ? 'DEFAULTED' : 'MISSING';
+      detail = spec.default
+        ? `ignored the placeholder "${String(original).trim()}" from .env and used the default "${spec.default}"`
+        : `ignored the placeholder "${String(original).trim()}" from .env — set a real value`;
     } else if (provided && spec.secret) {
       status = 'CONFIGURED';
       detail = 'provided by the environment (development bootstrap; the vault is the production store)';

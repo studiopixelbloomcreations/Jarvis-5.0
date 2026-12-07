@@ -171,6 +171,40 @@ body = await text();
 ok('task is surfaced with verification gates', /verified|complete|extractive|gate/.test(body));
 await page.screenshot({ path: path.join(SHOTS, 'task-grounded-answer.png') });
 
+console.log('\n=== settings: store the NVIDIA key the way a human types it ===');
+// The task run opens the workshop overlay; close it so Settings is reachable.
+if (await page.locator('[aria-label="Task workshop"]').count()) {
+  await page.getByLabel('Close workshop').click();
+  await page.waitForTimeout(600);
+}
+await page.getByLabel('Settings').click();
+await page.waitForSelector('[role="dialog"][aria-label="Settings"]');
+const nvidiaField = page.getByLabel('NVIDIA credential');
+await nvidiaField.fill('nvapi-e2e-ui-only-not-a-real-key');
+await page.getByRole('button', { name: 'Store NVIDIA key' }).click();
+await page.waitForTimeout(1200);
+const settingsMessage = await page.locator('.sheet-body > p.hint').first().innerText().catch(() => '');
+ok(
+  'a capitalised id is accepted and mapped to the canonical credential',
+  /nvidia-nim-primary/.test(settingsMessage) && /used by nim\./.test(settingsMessage),
+  settingsMessage || 'no confirmation message rendered'
+);
+const storedInVault = await page.locator('.plain li .mono', { hasText: 'nvidia-nim-primary' }).count();
+ok('the key appears in the encrypted vault list', storedInVault === 1, `${storedInVault} matching row(s)`);
+const brainChip = await page.locator('.tile', { hasText: 'NVIDIA Nemotron' }).first().locator('.chip').first().innerText();
+ok('the central-brain card reports the credential as present', /CONFIGURED|CONFIGURATION_REQUIRED/.test(brainChip), brainChip);
+ok('no "Invalid credential payload" for a human-typed id', !/Invalid credential payload/.test(settingsMessage));
+await page.screenshot({ path: path.join(SHOTS, 'settings-central-brain.png') });
+// Remove the throwaway credential so the run leaves no residue.
+const deleted = await fetch(`${BASE}/api/credentials/nvidia-nim-primary`, {
+  method: 'DELETE',
+  headers: { authorization: `Bearer ${TOKEN}` }
+});
+const remaining = await (await fetch(`${BASE}/api/credentials`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+ok('the throwaway credential is removed again', deleted.ok && remaining.credentials.length === 0, `${remaining.credentials.length} credential(s) left`);
+await page.getByLabel('Close settings').click();
+await page.waitForTimeout(400);
+
 console.log('\n=== console health ===');
 ok('no uncaught page errors', errors.length === 0, errors.slice(0, 3).join(' | ') || 'clean');
 

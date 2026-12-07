@@ -30,6 +30,34 @@ export default function SettingsPanel({
   const [busy, setBusy] = useState(false);
   const [voiceName, setVoiceName] = useState('Charon');
   const [search, setSearch] = useState({ provider: '', credentialRef: '' });
+  const [brain, setBrain] = useState<{
+    mainModel: string;
+    configured: boolean;
+    detail: string;
+    requiredAction?: string;
+    credentialPresent: boolean;
+    registry: { mainModelListed: boolean; detail: string; models: string[] } | null;
+  } | null>(null);
+  const [mainModelDraft, setMainModelDraft] = useState('nvidia/nemotron-3-ultra-550b-a55b');
+  const [liveModelDraft, setLiveModelDraft] = useState('gemini-4-live');
+  const [voiceDraft, setVoiceDraft] = useState('Charon');
+  const [guided, setGuided] = useState({
+    nvidia: '',
+    gemini: ''
+  });
+
+  const loadBrain = (): void => {
+    void api<{ brain: NonNullable<typeof brain>; settings: { thinkingLevel: string } }>('/api/orchestration').then((r) => {
+      setBrain(r.brain);
+      setMainModelDraft((d) => (d && !/^SET_/.test(d) ? d : r.brain.mainModel));
+    });
+    void api<{ config: { liveModelId: string; voiceName: string } }>('/api/voice').then((r) => {
+      if (r.config.liveModelId && !/^SET_/.test(r.config.liveModelId)) setLiveModelDraft(r.config.liveModelId);
+      if (r.config.voiceName) setVoiceDraft(r.config.voiceName);
+    });
+  };
+
+  useEffect(loadBrain, []);
 
   useEffect(() => {
     void api<{ credentials: Credential[] }>('/api/credentials').then((r) => setCredentials(r.credentials));
@@ -51,7 +79,7 @@ export default function SettingsPanel({
       setMessage(`Profile ${profileId} saved. Run a health check to verify access.`);
       onRefresh();
     } catch (e) {
-      setMessage((e as Error).message);
+      setMessage((e as { detail?: string }).detail ?? (e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -64,7 +92,7 @@ export default function SettingsPanel({
       setMessage(`${profileId}: ${r.health} — ${r.detail}`);
       onRefresh();
     } catch (e) {
-      setMessage((e as Error).message);
+      setMessage((e as { detail?: string }).detail ?? (e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -90,30 +118,181 @@ export default function SettingsPanel({
           {tab === 'models' && (
             <>
               <div className="block">
+                <h4>Central intelligence — configure this once</h4>
+                <p className="hint">
+                  One NVIDIA model does all the reasoning; every agent role runs on it with the same credential. Gemini Live is
+                  the voice. You do not configure per-agent models.
+                </p>
+                <div className="tile" style={{ marginTop: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+                    <span className="name">NVIDIA Nemotron — the one central brain</span>
+                    <span className={`chip ${brain?.configured ? 'ok' : 'warn'}`}>{brain?.configured ? 'CONFIGURED' : 'CONFIGURATION_REQUIRED'}</span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1.6fr auto', gap: 6, marginTop: 6 }}>
+                    <input
+                      className="text-input"
+                      aria-label="Main brain model id"
+                      value={mainModelDraft}
+                      onChange={(e) => setMainModelDraft(e.target.value)}
+                      placeholder="nvidia/nemotron-3-ultra-550b-a55b"
+                    />
+                    <button
+                      type="button"
+                      className="btn small"
+                      disabled={busy}
+                      onClick={() => {
+                        setBusy(true);
+                        void post<{ mainModel: string; updatedProfiles: string[] }>('/api/orchestration/brain', { modelId: mainModelDraft })
+                          .then((r) => {
+                            setMessage(`Main brain set to ${r.mainModel}. ${r.updatedProfiles.length} profile(s) follow it. Run “Verify model catalogue” to confirm this key can use it.`);
+                            loadBrain();
+                            onRefresh();
+                          })
+                          .catch((e: Error) => setMessage((e as { detail?: string }).detail ?? e.message))
+                          .finally(() => setBusy(false));
+                      }}
+                    >
+                      Set main brain
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn small"
+                      disabled={busy}
+                      onClick={() => {
+                        setBusy(true);
+                        void post<{ registry: { mainModelListed: boolean; detail: string } }>('/api/orchestration/registry', {})
+                          .then((r) => {
+                            setMessage(`Catalogue: ${r.registry.mainModelListed ? 'model id verified' : 'model id NOT listed'} — ${r.registry.detail}`);
+                            loadBrain();
+                          })
+                          .catch((e: Error) => setMessage((e as { detail?: string }).detail ?? e.message))
+                          .finally(() => setBusy(false));
+                      }}
+                    >
+                      Verify model catalogue
+                    </button>
+                    <span className="hint" style={{ alignSelf: 'center' }}>
+                      {brain?.credentialPresent ? 'NVIDIA credential present in the vault.' : 'No NVIDIA credential stored yet.'}
+                    </span>
+                  </div>
+                  {brain?.detail && <span className="hint">{brain.detail}</span>}
+                </div>
+
+                <div className="tile" style={{ marginTop: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+                    <span className="name">Gemini Live — conversation and voice</span>
+                    <span className="chip dim">model id and voice are separate</span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr auto', gap: 6, marginTop: 6 }}>
+                    <input className="text-input" aria-label="Gemini Live model id" value={liveModelDraft} onChange={(e) => setLiveModelDraft(e.target.value)} placeholder="gemini-4-live" />
+                    <input className="text-input" aria-label="Voice name" value={voiceDraft} onChange={(e) => setVoiceDraft(e.target.value)} placeholder="Charon" />
+                    <button
+                      type="button"
+                      className="btn small"
+                      disabled={busy}
+                      onClick={() => {
+                        setBusy(true);
+                        void post('/api/orchestration/voice', { liveModelId: liveModelDraft, voiceName: voiceDraft })
+                          .then(() => {
+                            setMessage(`Voice layer set to ${liveModelDraft} with voice ${voiceDraft}.`);
+                            loadBrain();
+                            onRefresh();
+                          })
+                          .catch((e: Error) => setMessage((e as { detail?: string }).detail ?? e.message))
+                          .finally(() => setBusy(false));
+                      }}
+                    >
+                      Save voice layer
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="block">
                 <h4>Credentials (encrypted vault)</h4>
-                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.2fr 1.6fr auto', gap: 6 }}>
-                  <input className="text-input" placeholder="id (e.g. nvidia-nim-primary)" value={newCred.id} onChange={(e) => setNewCred({ ...newCred, id: e.target.value })} />
-                  <input className="text-input" placeholder="label" value={newCred.label} onChange={(e) => setNewCred({ ...newCred, label: e.target.value })} />
-                  <input className="text-input" type="password" placeholder="secret value" value={newCred.value} onChange={(e) => setNewCred({ ...newCred, value: e.target.value })} />
+                <p className="hint">Type anything recognisable as the id — “Nvidia” is stored as the canonical nvidia-nim-primary that the profiles reference.</p>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.6fr auto', gap: 6 }}>
+                  <input className="text-input" aria-label="NVIDIA credential" placeholder="NVIDIA key (nvapi-…)" value={guided.nvidia} onChange={(e) => setGuided({ ...guided, nvidia: e.target.value })} />
+                  <span className="hint" style={{ alignSelf: 'center' }}>
+                    stored as <span className="mono">nvidia-nim-primary</span> — the single key for the brain and every agent
+                  </span>
                   <button
                     type="button"
                     className="btn small primary"
-                    disabled={busy || !newCred.id || !newCred.label || !newCred.value}
+                    disabled={busy || !guided.nvidia.trim()}
                     onClick={() => {
-                      void post('/api/credentials', newCred)
-                        .then(() => api<{ credentials: Credential[] }>('/api/credentials'))
+                      setBusy(true);
+                      void post<{ id: string; affects: string[]; detail: string }>('/api/credentials', { id: 'Nvidia', label: 'NVIDIA NIM', value: guided.nvidia.trim() })
                         .then((r) => {
-                          setCredentials(r.credentials);
-                          setNewCred({ id: '', label: '', value: '' });
-                          setMessage('Credential stored encrypted. Values are never returned by the API.');
-                          onRefresh();
+                          setGuided({ ...guided, nvidia: '' });
+                          setMessage(r.detail);
+                          loadBrain();
+                          return api<{ credentials: Credential[] }>('/api/credentials').then((c) => setCredentials(c.credentials));
                         })
-                        .catch((e: Error) => setMessage(e.message));
+                        .catch((e: Error) => setMessage((e as { detail?: string }).detail ?? e.message))
+                        .finally(() => {
+                          setBusy(false);
+                          onRefresh();
+                        });
                     }}
                   >
-                    Store
+                    Store NVIDIA key
+                  </button>
+                  <input className="text-input" aria-label="Gemini credential" placeholder="Gemini key (AIza…)" value={guided.gemini} onChange={(e) => setGuided({ ...guided, gemini: e.target.value })} />
+                  <span className="hint" style={{ alignSelf: 'center' }}>
+                    stored as <span className="mono">google-gemini-primary</span> — Gemini Live and the voice
+                  </span>
+                  <button
+                    type="button"
+                    className="btn small primary"
+                    disabled={busy || !guided.gemini.trim()}
+                    onClick={() => {
+                      setBusy(true);
+                      void post<{ id: string; affects: string[]; detail: string }>('/api/credentials', { id: 'Gemini', label: 'Google Gemini', value: guided.gemini.trim() })
+                        .then((r) => {
+                          setGuided({ ...guided, gemini: '' });
+                          setMessage(r.detail);
+                          loadBrain();
+                          return api<{ credentials: Credential[] }>('/api/credentials').then((c) => setCredentials(c.credentials));
+                        })
+                        .catch((e: Error) => setMessage((e as { detail?: string }).detail ?? e.message))
+                        .finally(() => {
+                          setBusy(false);
+                          onRefresh();
+                        });
+                    }}
+                  >
+                    Store Gemini key
                   </button>
                 </div>
+                <details style={{ marginTop: 8 }}>
+                  <summary className="hint">Advanced: store another credential id</summary>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.2fr 1.6fr auto', gap: 6, marginTop: 6 }}>
+                    <input className="text-input" placeholder="id (e.g. brave-search)" value={newCred.id} onChange={(e) => setNewCred({ ...newCred, id: e.target.value })} />
+                    <input className="text-input" placeholder="label" value={newCred.label} onChange={(e) => setNewCred({ ...newCred, label: e.target.value })} />
+                    <input className="text-input" type="password" placeholder="secret value" value={newCred.value} onChange={(e) => setNewCred({ ...newCred, value: e.target.value })} />
+                    <button
+                      type="button"
+                      className="btn small"
+                      disabled={busy || !newCred.id || !newCred.label || !newCred.value}
+                      onClick={() => {
+                        void post<{ detail?: string }>('/api/credentials', newCred)
+                          .then((r) => api<{ credentials: Credential[] }>('/api/credentials'))
+                          .then((r) => {
+                            setCredentials(r.credentials);
+                            setNewCred({ id: '', label: '', value: '' });
+                            setMessage('Credential stored encrypted. Values are never returned by the API.');
+                            onRefresh();
+                          })
+                          .catch((e: Error) => setMessage((e as { detail?: string }).detail ?? e.message));
+                      }}
+                    >
+                      Store
+                    </button>
+                  </div>
+                </details>
                 <ul className="plain" style={{ marginTop: 8 }}>
                   {credentials.map((c) => (
                     <li key={c.id}>
@@ -128,12 +307,20 @@ export default function SettingsPanel({
               </div>
 
               <div className="block">
-                <h4>Model profiles</h4>
-                <p className="hint">Model ids must be the provider’s exact API ids. Placeholders beginning “SET_” are rejected for calls.</p>
+                <h4>Model profiles (advanced — you normally never touch these)</h4>
+                <p className="hint">
+                  Every profile follows the central brain above unless you deliberately override it here. A profile showing
+                  “inherits main brain” needs no configuration at all.
+                </p>
                 {providers.map((p) => (
                   <div key={p.providerId} className="tile" style={{ marginTop: 8 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                      <span className="name">{p.displayName}</span>
+                      <span className="name">
+                        {p.displayName}
+                        {brain && p.endpointType === 'NVIDIA_NIM' && p.modelId === brain.mainModel && (
+                          <span className="chip dim" style={{ marginLeft: 6 }}>inherits main brain</span>
+                        )}
+                      </span>
                       <span className={`chip ${p.health === 'HEALTHY' ? 'ok' : p.health === 'CONFIGURATION_REQUIRED' ? 'warn' : 'bad'}`}>{p.health}</span>
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
@@ -218,7 +405,7 @@ export default function SettingsPanel({
                         })
                         .then((r) => setSources(r.sources))
                         .then(onRefresh)
-                        .catch((e: Error) => setMessage(e.message))
+                        .catch((e: Error) => setMessage((e as { detail?: string }).detail ?? e.message))
                         .finally(() => setBusy(false));
                     }}
                   >

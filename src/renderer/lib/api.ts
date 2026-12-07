@@ -15,9 +15,19 @@ export function clearToken(): void {
 export class ApiError extends Error {
   constructor(
     message: string,
-    readonly status: number
+    readonly status: number,
+    readonly issues: string[] = [],
+    readonly hint?: string
   ) {
     super(message);
+  }
+
+  /** One readable line: the message plus any field-level detail the API returned. */
+  get detail(): string {
+    const parts = [this.message];
+    if (this.issues.length) parts.push(this.issues.join('; '));
+    if (this.hint) parts.push(this.hint);
+    return parts.join(' — ');
   }
 }
 
@@ -29,8 +39,9 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const text = await res.text();
   const data = text ? (JSON.parse(text) as unknown) : null;
   if (!res.ok) {
-    const message = (data as { error?: string } | null)?.error ?? `HTTP ${res.status}`;
-    throw new ApiError(message, res.status);
+    const body = data as { error?: string; issues?: string[]; hint?: string } | null;
+    const message = body?.error ?? `HTTP ${res.status}`;
+    throw new ApiError(message, res.status, body?.issues ?? [], body?.hint);
   }
   return data as T;
 }
