@@ -187,6 +187,52 @@ if (services.db.listNotes(1).length === 0) {
   }
 }
 
+/*
+ * A second start on a busy port used to die with a raw EADDRINUSE stack. The important part is not
+ * the crash: the browser then keeps talking to the *old* process, which may be running older code,
+ * so the owner sees stale behaviour and assumes the fix did not land. Say that out loud.
+ */
+server.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code !== 'EADDRINUSE') {
+    logger.error('server error', { code: err.code, error: err.message });
+    process.stderr.write(`\n  J.A.R.V.I.S. could not start: ${err.message}\n\n`);
+    process.exit(1);
+  }
+  const probe = http.request(
+    { host: '127.0.0.1', port: env.port, path: '/api/health', timeout: 1500 },
+    (res) => {
+      let body = '';
+      res.on('data', (c) => (body += c));
+      res.on('end', () => {
+        const other = /"version"\s*:\s*"([^"]+)"/.exec(body)?.[1];
+        process.stderr.write(
+          `\n  Port ${env.port} is already in use${other ? ` by a running J.A.R.V.I.S. ${other}` : ''}.\n\n` +
+            `  This process did NOT start. The browser window you have open is talking to the other\n` +
+            `  instance, which keeps running whatever code it loaded when it started — so a rebuild\n` +
+            `  does nothing until you stop it.\n\n` +
+            `  Stop it, then start again:\n` +
+            `    Windows PowerShell:\n` +
+            `      Get-NetTCPConnection -LocalPort ${env.port} -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }\n` +
+            `    macOS / Linux:\n` +
+            `      lsof -ti tcp:${env.port} | xargs -r kill\n\n` +
+            `  Or run this instance on another port without touching the other one:\n` +
+            `      PowerShell:  $env:JARVIS_PORT=4174; npm start\n` +
+            `      bash:        JARVIS_PORT=4174 npm start\n\n`
+        );
+        process.exit(1);
+      });
+    }
+  );
+  probe.on('error', () => {
+    process.stderr.write(
+      `\n  Port ${env.port} is already in use by another program (it does not answer as J.A.R.V.I.S.).\n` +
+        `  Stop that program, or set JARVIS_PORT to a free port and start again.\n\n`
+    );
+    process.exit(1);
+  });
+  probe.end();
+});
+
 server.listen(env.port, env.host, () => {
   logger.info('J.A.R.V.I.S. 5.0 backend listening', {
     url: `http://localhost:${env.port}`,

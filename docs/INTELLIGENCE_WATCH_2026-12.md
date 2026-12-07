@@ -339,3 +339,54 @@ POST /api/voice/start → {"ok":true,"detail":"Live session ready.","voice":{"st
 | Fresh clone, real UI | **55 notes · 89 connections**, galaxy rendered |
 | `POST /api/knowledge/index-all` on this instance | scanned 111, failures 0 |
 | `POST /api/voice/start` on this instance | `ok:true`, `LISTENING` |
+
+## 14. The third report: `EADDRINUSE` — the browser was talking to an OLD process
+
+The owner rebuilt and restarted; the log ended in
+
+```
+Error: listen EADDRINUSE: address already in use 0.0.0.0:4173
+```
+
+So the fixes were in the build, but **never served**: an earlier instance still held the port, and the
+open browser window kept talking to it — the old process, the old code, the empty pre-seed database.
+That is why the galaxy and the voice looked unchanged while the log showed the new build succeeding
+(`first run: indexed the bundled sample corpus … inserted: 55`).
+
+Three changes so this cannot hide again:
+
+1. **`npm start` checks the port first.** `scripts/doctor.mjs --fast` (the `prestart` hook) now probes
+   the port before the server runs; it previously skipped that under `--fast`, so `npm start` always
+   crashed after starting the watcher.
+2. **The server explains the collision instead of throwing.** On `EADDRINUSE` it probes
+   `/api/health`, names the running instance and its version, and says plainly that the browser is on
+   the old process; it prints the stop command for Windows and for macOS/Linux and exits 1.
+
+   ```
+   Port 4173 is already in use by a running J.A.R.V.I.S. 5.0.0.
+   This process did NOT start. The browser window you have open is talking to the other
+   instance, which keeps running whatever code it loaded when it started — so a rebuild
+   does nothing until you stop it.
+   ```
+3. **`npm run stop`** finds the listener and stops it on any platform, then confirms the port is free
+   (`--dry-run` only reports). Verified here: `stopping pid 34821 (port 4200) → Port 4200 is free`,
+   with the other instance left untouched.
+
+`npm start` on a busy port, after the change:
+
+```
+Blocking problems:
+  x  Port 4173 is already in use — a J.A.R.V.I.S. instance is probably still running. Stop it
+     (PowerShell: Get-NetTCPConnection -LocalPort 4173 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force })
+     or set JARVIS_PORT to a free port.
+```
+
+### 14.1 What the owner's own machine will show afterwards
+
+The failed start had already seeded the database, so after `npm run stop` + `npm start`:
+
+| Symptom | Expected after restart | Why |
+|---|---|---|
+| `0 notes · 0 connections` | **55 notes**, 10 categories | bundled corpus was indexed during that start |
+| `Indexed 0 files` on LEARN | `Indexed 55 files … 55 in <repo>/test-data/jarvis-validation` | LEARN now walks every allowed root |
+| Live modal unusable | `No Google Gemini credential in the vault. Add it in Settings → Models & Credentials.` | the vault on that machine is empty; keys are never shipped |

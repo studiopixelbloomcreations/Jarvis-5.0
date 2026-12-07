@@ -52,16 +52,32 @@ do **not** install a global `tsc`. Verify with `npm run doctor` then `npm run bu
 
 The build never ran. `npm run build` must succeed first (it produces `dist/server` and `dist/web`).
 
-## `Port 4173 is already in use`
+## `Port 4173 is already in use` — and the UI still shows old behaviour
 
-Another instance is running.
+Another instance is running, and **the browser is talking to that one**. It keeps the code it loaded
+when it started, so `npm run build` followed by `npm start` changes nothing you can see: the rebuild
+never served a request.
 
 ```powershell
-Get-NetTCPConnection -LocalPort 4173 | Select-Object OwningProcess
-Stop-Process -Id <pid>
+npm run stop            # finds the listener on JARVIS_PORT and stops it, then reports the port free
+npm start
 ```
 
-Or start on another port: `$env:JARVIS_PORT=4200; npm start`.
+`npm run stop` works on Windows, macOS and Linux (`npm run stop -- --dry-run` only reports the pid).
+The equivalents by hand:
+
+```powershell
+Get-NetTCPConnection -LocalPort 4173 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+```
+
+```bash
+lsof -ti tcp:4173 | xargs -r kill
+```
+
+`npm start` now refuses to bind before checking the port (`scripts/doctor.mjs --fast` probes it), and
+if it still loses the race the server prints which program holds the port instead of an
+`EADDRINUSE` stack trace. Starting on another port works but leaves the old instance serving the
+browser: `$env:JARVIS_PORT=4200; npm start`.
 
 ## The browser says “unauthorized” / pairing fails
 

@@ -71,7 +71,12 @@ if (!fs.existsSync(path.join('dist', 'web', 'index.html'))) problems.push('Web b
   }
 }
 
-if (!fast) {
+/*
+ * The port is probed even with --fast: `npm start` runs the fast preflight, and a busy port is the
+ * one failure that must be reported *before* the server tries to bind (otherwise the browser keeps
+ * talking to the already-running instance and everything looks stale).
+ */
+{
   const port = Number(process.env.JARVIS_PORT ?? 4173);
   const free = await new Promise((resolve) => {
     const srv = net.createServer();
@@ -79,7 +84,16 @@ if (!fast) {
     srv.once('listening', () => srv.close(() => resolve(true)));
     srv.listen(port, '0.0.0.0');
   });
-  if (!free) problems.push(`Port ${port} is already in use. Stop the other J.A.R.V.I.S. instance or set JARVIS_PORT.`);
+  if (!free) {
+    problems.push(
+      `Port ${port} is already in use — a J.A.R.V.I.S. instance is probably still running. Stop it ` +
+        `(PowerShell: Get-NetTCPConnection -LocalPort ${port} -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }) ` +
+        `or set JARVIS_PORT to a free port.`
+    );
+  }
+}
+
+if (!fast) {
 
   try {
     const env = await import('../dist/server/src/server/core/env.js');

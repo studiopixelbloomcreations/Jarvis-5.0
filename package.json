@@ -13,6 +13,7 @@
     "build:web": "vite build",
     "build": "npm run typecheck && npm run build:server && npm run build:web",
     "start": "node dist/server/src/server/index.js",
+    "stop": "node scripts/stop.mjs",
     "serve": "node dist/server/src/server/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
