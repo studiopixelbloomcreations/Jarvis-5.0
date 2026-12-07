@@ -180,7 +180,7 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     scene.fog = new THREE.FogExp2(0x03060b, 0.0014);
 
     // Background starfield: deterministic, additive, confined to this scene.
-    const starCount = props.lowPower ? 260 : 900;
+    const starCount = props.lowPower ? 220 : 520;
     const starPositions = new Float32Array(starCount * 3);
     const starRand = seededRandom(90210);
     for (let i = 0; i < starCount; i += 1) {
@@ -225,18 +225,21 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
      * Halo layer: one additive point cloud. A single draw call, per-node colour and size, depth-tested
      * so the bloom sits behind the core instead of washing the cluster out.
      */
+    // Only the hubs carry a bloom: fewer, larger points cost less fill and read closer to the
+    // reference treatment than a halo on every leaf node.
+    const glowEntries = layout.filter((entry) => entry.node.degree >= 2);
     const glowGeometry = new THREE.BufferGeometry();
-    const glowPositions = new Float32Array(layout.length * 3);
-    const glowColors = new Float32Array(layout.length * 3);
-    const glowSizes = new Float32Array(layout.length);
-    layout.forEach((entry, i) => {
+    const glowPositions = new Float32Array(Math.max(glowEntries.length, 1) * 3);
+    const glowColors = new Float32Array(Math.max(glowEntries.length, 1) * 3);
+    const glowSizes = new Float32Array(Math.max(glowEntries.length, 1));
+    glowEntries.forEach((entry, i) => {
       glowPositions[i * 3] = entry.position.x;
       glowPositions[i * 3 + 1] = entry.position.y;
       glowPositions[i * 3 + 2] = entry.position.z;
       glowColors[i * 3] = entry.color.r;
       glowColors[i * 3 + 1] = entry.color.g;
       glowColors[i * 3 + 2] = entry.color.b;
-      glowSizes[i] = entry.radius * (props.lowPower ? 3.2 : 8.5);
+      glowSizes[i] = entry.radius * (props.lowPower ? 3.2 : 9);
     });
     glowGeometry.setAttribute('position', new THREE.BufferAttribute(glowPositions, 3));
     glowGeometry.setAttribute('color', new THREE.BufferAttribute(glowColors, 3));

@@ -1,0 +1,44 @@
+{
+  "graph": {
+    "before": 177,
+    "after": 177,
+    "changed": 0,
+    "samples": []
+  },
+  "workshop": {
+    "before": 610,
+    "after": 610,
+    "changed": 1,
+    "samples": [
+      {
+        "tag": "span",
+        "cls": "mono",
+        "changed": []
+      }
+    ]
+  },
+  "memory": {
+    "before": 187,
+    "after": 187,
+    "changed": 0,
+    "samples": []
+  },
+  "settings": {
+    "before": 318,
+    "after": 318,
+    "changed": 0,
+    "samples": []
+  },
+  "incidents": {
+    "before": 996,
+    "after": 996,
+    "changed": 1,
+    "samples": [
+      {
+        "tag": "span",
+        "cls": "mono",
+        "changed": []
+      }
+    ]
+  }
+}

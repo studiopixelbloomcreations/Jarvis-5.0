@@ -9,7 +9,7 @@ interface Props {
   onStop: () => void;
   voice: VoiceStatus | null;
   statusLine: string;
-  onPanel: (panel: 'workshop' | 'apps' | 'settings' | 'memory' | 'incidents') => void;
+  onPanel: (panel: 'workshop' | 'apps' | 'settings' | 'memory' | 'incidents' | 'evolution') => void;
 }
 
 export default function CommandDock(props: Props): JSX.Element {
@@ -56,6 +56,9 @@ export default function CommandDock(props: Props): JSX.Element {
           <button type="button" className="circle" title="Incidents and audit" aria-label="Incidents and audit" onClick={() => props.onPanel('incidents')}>
             ◑
           </button>
+          <button type="button" className="circle" title="Evolution — agents, skills, failures, recovery" aria-label="Evolution" onClick={() => props.onPanel('evolution')}>
+            ⟳
+          </button>
           <button type="button" className="circle" title="Settings" aria-label="Settings" onClick={() => props.onPanel('settings')}>
             ⚙
           </button>
@@ -75,4 +78,4 @@ export default function CommandDock(props: Props): JSX.Element {
   );
 }
 
-export type ActivePanel = 'workshop' | 'apps' | 'settings' | 'memory' | 'incidents';
+export type ActivePanel = 'workshop' | 'apps' | 'settings' | 'memory' | 'incidents' | 'evolution';

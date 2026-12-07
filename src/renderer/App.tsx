@@ -9,6 +9,7 @@ import AppsPanel from './panels/AppsPanel';
 import SettingsPanel from './panels/SettingsPanel';
 import MemoryPanel from './panels/MemoryPanel';
 import IncidentsPanel from './panels/IncidentsPanel';
+import EvolutionPanel from './panels/EvolutionPanel';
 import type { ReactorState } from './components/Reactor';
 import { api, getToken, login, post } from './lib/api';
 import { EventSocket, type ConnectionState } from './lib/ws';
@@ -534,6 +535,7 @@ export default function App(): JSX.Element {
           onClose={() => setPanel(null)}
         />
       )}
+      {panel === 'evolution' && <EvolutionPanel onClose={() => setPanel(null)} />}
       {panel === 'settings' && status && (
         <SettingsPanel
           providers={status.providers}
