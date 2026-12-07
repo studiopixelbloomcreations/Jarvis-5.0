@@ -132,6 +132,8 @@ export interface GraphNode {
   id: string;
   title: string;
   category: string;
+  /** Tags from the note front matter (empty array when none). */
+  tags: string[];
   excerpt: string;
   sourceKind: string;
   sourcePath: string | null;

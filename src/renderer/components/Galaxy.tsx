@@ -151,7 +151,10 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     camera.position.set(0, 60, cameraState.current.distance);
 
     const geometry = new THREE.SphereGeometry(1, props.lowPower ? 8 : 14, props.lowPower ? 6 : 10);
-    const material = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 });
+    // Instanced spheres take their colour from InstancedMesh.instanceColor. Enabling
+    // `vertexColors` here would make the shader read a geometry colour attribute that does not
+    // exist, which resolves to black and hides every category colour.
+    const material = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.95 });
     const mesh = new THREE.InstancedMesh(geometry, material, Math.max(layout.length, 1));
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 

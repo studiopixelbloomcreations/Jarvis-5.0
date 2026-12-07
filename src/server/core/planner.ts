@@ -72,21 +72,32 @@ export interface Plan {
 
 const step = (s: StepSpec): StepSpec => s;
 
+/**
+ * True for interrogative phrasing ("what does my backup runbook say…", "how do I…"). Questions are
+ * answered from the knowledge base instead of being routed to an action that mutates state.
+ */
+const STARTS_AS_QUESTION = /^(what|why|how|when|where|which|who|whose|does|do|did|is|are|was|were|can|could|should|would|will|summari[sz]e|explain|describe|tell me|show me)\b/;
+
+export function startsAsQuestion(text: string): boolean {
+  return STARTS_AS_QUESTION.test(text.trim().toLowerCase());
+}
+
 export function classify(text: string): { intent: string; risk: Plan['risk'] } {
   const t = text.toLowerCase();
+  const question = startsAsQuestion(t);
   if (/^(remember|note that|don't forget)/.test(t) || t.includes('remember that')) return { intent: 'memory.capture', risk: 'SAFE_REVERSIBLE' };
   if (/(^|\s)(index|reindex|scan)\s+(the\s+)?(folder|directory)/.test(t) || t.startsWith('index ')) return { intent: 'knowledge.index', risk: 'SAFE_REVERSIBLE' };
   if (/(research|look up|search the web|find online)/.test(t)) return { intent: 'research', risk: 'SENSITIVE' };
-  if (/(delete|remove)\s+file/.test(t)) return { intent: 'fs.delete', risk: 'HIGH_IMPACT' };
-  if (/^(run|execute)\s+/.test(t)) return { intent: 'shell.exec', risk: 'HIGH_IMPACT' };
-  if (/(open|launch)\s+(notepad|calculator|paint|explorer|task-manager|control-panel|cmd)/.test(t)) return { intent: 'desktop.launch', risk: 'SENSITIVE' };
-  if (/(backup|snapshot)/.test(t)) return { intent: 'backup.create', risk: 'SAFE_REVERSIBLE' };
-  if (/^(remind me|set a reminder)/.test(t)) return { intent: 'reminder.create', risk: 'SAFE_REVERSIBLE' };
+  if (!question && /(delete|remove)\s+file/.test(t)) return { intent: 'fs.delete', risk: 'HIGH_IMPACT' };
+  if (!question && /^(run|execute)\s+/.test(t)) return { intent: 'shell.exec', risk: 'HIGH_IMPACT' };
+  if (!question && /(open|launch)\s+(notepad|calculator|paint|explorer|task-manager|control-panel|cmd)/.test(t)) return { intent: 'desktop.launch', risk: 'SENSITIVE' };
+  if (!question && /(backup|snapshot)/.test(t)) return { intent: 'backup.create', risk: 'SAFE_REVERSIBLE' };
+  if (!question && /^(remind me|set a reminder)/.test(t)) return { intent: 'reminder.create', risk: 'SAFE_REVERSIBLE' };
   if (/(calculate|what is|compute|how much is)[^a-z]*[0-9]/.test(t) && /[0-9]\s*[-+*/%^]\s*[0-9]/.test(t)) return { intent: 'calc.evaluate', risk: 'READ_ONLY' };
   if (/(system status|status report|good morning|good evening|diagnostics|how are you)/.test(t)) return { intent: 'system.telemetry', risk: 'READ_ONLY' };
   if (/(find|search|look for|what do you know about|tell me about).*(note|brain|knowledge|memory|document)/.test(t) || /^(search|find)\b/.test(t)) return { intent: 'knowledge.search', risk: 'READ_ONLY' };
   if (/(list files|show files|ls )/.test(t)) return { intent: 'fs.list', risk: 'READ_ONLY' };
-  if (/(save|create|add)\s+(a\s+)?note/.test(t)) return { intent: 'note.create', risk: 'SAFE_REVERSIBLE' };
+  if (!question && /(save|create|add)\s+(a\s+)?note/.test(t)) return { intent: 'note.create', risk: 'SAFE_REVERSIBLE' };
   if (/(stop|cancel|abort)/.test(t)) return { intent: 'task.cancel', risk: 'SAFE_REVERSIBLE' };
   return { intent: 'knowledge.answer', risk: 'READ_ONLY' };
 }

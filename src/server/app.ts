@@ -20,10 +20,31 @@ import { redact, logger } from './core/logging.js';
 
 const sha = (s: string): Buffer => crypto.createHash('sha256').update(s).digest();
 
+/** Simple sliding-window throttle for failed pairing attempts (per IP). */
+const loginFailures = (() => {
+  const byIp = new Map<string, { count: number; resetAt: number }>();
+  const WINDOW_MS = 60_000;
+  return {
+    record(ip: string): number {
+      const now = Date.now();
+      const entry = byIp.get(ip);
+      if (!entry || now > entry.resetAt) {
+        byIp.set(ip, { count: 1, resetAt: now + WINDOW_MS });
+        return 1;
+      }
+      entry.count += 1;
+      return entry.count;
+    },
+    clear(ip: string): void {
+      byIp.delete(ip);
+    }
+  };
+})();
+
 export function createApp(services: Services): express.Express {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: `${services.env.config.security.maxBodyKb}kb` }));
 
   // Same-origin style protection: refuse cross-site state changes.
   app.use((req, res, next) => {
@@ -32,7 +53,8 @@ export function createApp(services: Services): express.Express {
       if (origin) {
         try {
           const o = new URL(origin);
-          if (o.host !== req.headers.host) {
+          const extra = services.env.config.security.corsOrigins;
+          if (o.host !== req.headers.host && !extra.includes(origin)) {
             res.status(403).json({ error: 'Cross-origin request rejected.' });
             return;
           }
@@ -55,17 +77,47 @@ export function createApp(services: Services): express.Express {
     next();
   };
 
+  /**
+   * Public, non-secret configuration for the browser. This is the ONLY place the
+   * renderer receives configuration, and it is a whitelist: nothing from
+   * `PUBLIC_CONFIG_KEYS` is secret, and no credential is ever included.
+   */
+  app.get('/api/config', (_req, res) => {
+    const pub = services.env.config.publicConfig;
+    res.json({
+      appName: pub.appName,
+      version: pub.version,
+      voiceName: pub.voiceName,
+      lowPower: pub.lowPower,
+      maxGalaxyNodes: pub.maxGalaxyNodes,
+      platform: process.platform,
+      features: {
+        desktopActions: process.platform === 'win32',
+        voiceConfigured: services.voice.status().state !== 'UNCONFIGURED',
+        searchConfigured: services.env.config.search.provider !== 'none'
+      }
+    });
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, version: services.env.appVersion, time: new Date().toISOString() });
   });
 
   app.post('/api/auth/login', (req, res) => {
     const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const max = services.env.config.security.loginMaxAttempts;
+    const ip = req.ip ?? 'unknown';
     if (!token || !crypto.timingSafeEqual(sha(token), sha(services.env.authToken))) {
-      services.db.audit({ actor: 'anonymous', action: 'AUTH_FAILED', decision: 'DENY', target: req.ip });
+      const failures = loginFailures.record(ip);
+      services.db.audit({ actor: 'anonymous', action: 'AUTH_FAILED', decision: 'DENY', target: ip, detail: `${failures}/${max}` });
+      if (failures > max) {
+        res.status(429).json({ ok: false, error: `Too many failed attempts. Wait a minute and try again.` });
+        return;
+      }
       res.status(401).json({ ok: false, error: 'Invalid token.' });
       return;
     }
+    loginFailures.clear(ip);
     services.db.audit({ actor: 'user', action: 'AUTH_OK', decision: 'ALLOW', target: req.ip });
     res.json({ ok: true, version: services.env.appVersion });
   });
@@ -171,6 +223,100 @@ export function createApp(services: Services): express.Express {
   });
 
   /* ------------------------------ graph ----------------------------- */
+  /* ------------------------------ notes ----------------------------- */
+  api.get('/notes', (req, res) => {
+    const tag = typeof req.query.tag === 'string' ? req.query.tag : '';
+    const category = typeof req.query.category === 'string' ? req.query.category : '';
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    let notes = services.db.listNotes(5000);
+    if (category) notes = notes.filter((n) => n.category === category);
+    if (tag) notes = notes.filter((n) => n.tags.split(',').map((t) => t.trim().toLowerCase()).includes(tag.toLowerCase()));
+    if (q) {
+      const needle = q.toLowerCase();
+      notes = notes.filter((n) => n.title.toLowerCase().includes(needle) || n.content.toLowerCase().includes(needle));
+    }
+    res.json({
+      total: notes.length,
+      notes: notes.slice(0, 500).map((n) => ({
+        id: n.id,
+        title: n.title,
+        category: n.category,
+        tags: n.tags ? n.tags.split(',').map((t) => t.trim()).filter(Boolean) : [],
+        path: n.path,
+        excerpt: n.excerpt,
+        updatedAt: n.updatedAt
+      }))
+    });
+  });
+
+  api.get('/notes/:id', (req, res) => {
+    const note = services.knowledge.getNote(String(req.params.id));
+    if (!note) {
+      res.status(404).json({ error: 'Note not found.' });
+      return;
+    }
+    const row = services.db.getNote(String(req.params.id));
+    res.json({
+      note: {
+        ...note,
+        tags: row?.tags ? row.tags.split(',').map((t) => t.trim()).filter(Boolean) : [],
+        sourceKind: row?.sourceKind ?? 'file',
+        excerpt: row?.excerpt ?? ''
+      },
+      neighbours: services.knowledge.neighbours(String(req.params.id))
+    });
+  });
+
+  api.patch('/notes/:id', (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const result = services.knowledge.updateNote(String(req.params.id), {
+        title: typeof body.title === 'string' ? body.title : undefined,
+        category: typeof body.category === 'string' ? body.category : undefined,
+        tags: Array.isArray(body.tags) ? body.tags.map((t: unknown) => String(t)) : undefined,
+        content: typeof body.content === 'string' ? body.content : undefined
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: redact((err as Error).message) });
+    }
+  });
+
+  api.post('/notes/:id/move', (req, res) => {
+    try {
+      const target = typeof req.body?.target === 'string' ? req.body.target : '';
+      if (!target) {
+        res.status(400).json({ ok: false, error: 'target is required' });
+        return;
+      }
+      res.json({ ok: true, ...services.knowledge.moveNote(String(req.params.id), target) });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: redact((err as Error).message) });
+    }
+  });
+
+  api.delete('/notes/:id', (req, res) => {
+    try {
+      res.json({ ok: true, ...services.knowledge.deleteNote(String(req.params.id)) });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: redact((err as Error).message) });
+    }
+  });
+
+  api.post('/notes/restore', (req, res) => {
+    try {
+      const trashedPath = typeof req.body?.trashedPath === 'string' ? req.body.trashedPath : '';
+      const targetDir = typeof req.body?.targetDir === 'string' ? req.body.targetDir : '';
+      if (!trashedPath || !targetDir) {
+        res.status(400).json({ ok: false, error: 'trashedPath and targetDir are required' });
+        return;
+      }
+      res.json({ ok: true, ...services.knowledge.restoreNote(trashedPath, targetDir) });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: redact((err as Error).message) });
+    }
+  });
+
   api.get('/graph', (req, res) => {
     const limit = Math.min(Number(req.query.limit ?? 1500), 5000);
     const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : null;
@@ -295,6 +441,15 @@ export function createApp(services: Services): express.Express {
     const result = await services.mcp.discover();
     res.json(result);
   }));
+  api.delete('/apps/mcp/:id', asyncRoute(async (req, res) => {
+    const result = await services.mcp.remove(String(req.params.id));
+    if (!result.ok) {
+      res.status(404).json({ ok: false, error: result.error, servers: services.mcp.list() });
+      return;
+    }
+    res.json({ ok: true, servers: services.mcp.list() });
+  }));
+
   api.post('/apps/mcp/:id/connect', asyncRoute(async (req, res) => {
     const result = await services.mcp.connect(String(req.params.id));
     res.json({ ...result, servers: services.mcp.list() });

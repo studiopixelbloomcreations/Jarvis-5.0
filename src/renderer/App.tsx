@@ -405,10 +405,11 @@ export default function App(): JSX.Element {
         ) : (
           <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', zIndex: 1 }}>
             <div className="panel" style={{ padding: 22, maxWidth: 420, textAlign: 'center' }}>
-              <div className="panel-title" style={{ marginBottom: 8 }}>Galaxy empty</div>
+              <div className="panel-title" style={{ marginBottom: 8 }}>{query ? 'No matches' : 'Galaxy empty'}</div>
               <p className="hint">
-                No notes are indexed yet. Press LEARN to index the workspace root, or index a folder from Settings → Knowledge. The
-                galaxy only renders real persisted notes.
+                {query
+                  ? `No indexed note matches “${query}”${activeCategory ? ` in ${activeCategory}` : ''}. Clear the search box or widen the filter. Nothing is shown that is not in the index.`
+                  : 'No notes are indexed yet. Press LEARN to index the workspace root, or index a folder from Settings → Knowledge. The galaxy only renders real persisted notes.'}
               </p>
             </div>
           </div>

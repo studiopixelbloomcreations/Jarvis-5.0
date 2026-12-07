@@ -8,8 +8,7 @@ import { resolveWithinRoots } from './paths.js';
 import { logger, redact } from './logging.js';
 
 const TEXT_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.mdx']);
-const MAX_FILE_BYTES = 2_000_000;
-const MAX_FILES = 5000;
+
 
 export interface IndexReport {
   rootPath: string;
@@ -27,11 +26,18 @@ export interface SearchHit {
   noteId: string;
   title: string;
   category: string;
+  tags: string[];
   path: string;
   snippet: string;
   score: number;
   updatedAt: string;
 }
+
+const splitTags = (raw: string | undefined): string[] =>
+  (raw ?? '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
 
 const normalizeTitle = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
@@ -42,6 +48,21 @@ const normalizeTitle = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]
 export function stableNoteId(filePath: string): string {
   const canonical = path.resolve(filePath).split(path.sep).join('/');
   return 'note-' + crypto.createHash('sha1').update(canonical).digest('hex').slice(0, 16);
+}
+
+/**
+ * Resolves a note id from a front-matter `id` field so that identity survives moves, renames and
+ * restarts. A full `note-<16 hex>` value is used verbatim; any other well-formed token is hashed
+ * with an `fm:` prefix so it cannot collide with a path-derived id. Returns null when unusable.
+ */
+export function frontMatterNoteId(fmId: string | null | undefined): string | null {
+  if (!fmId) return null;
+  const trimmed = fmId.trim();
+  if (/^note-[0-9a-f]{16}$/.test(trimmed)) return trimmed;
+  if (/^[A-Za-z0-9._-]{1,64}$/.test(trimmed)) {
+    return 'note-' + crypto.createHash('sha1').update(`fm:${trimmed}`).digest('hex').slice(0, 16);
+  }
+  return null;
 }
 
 /**
@@ -69,7 +90,7 @@ export class KnowledgeService {
     const seenIds = new Set<string>();
     const files: string[] = [];
     const walk = (dir: string): void => {
-      if (files.length >= MAX_FILES) return;
+      if (files.length >= this.env.config.knowledge.indexMaxFiles) return;
       let entries: fs.Dirent[];
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -82,7 +103,7 @@ export class KnowledgeService {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) walk(full);
         else if (entry.isFile() && TEXT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) files.push(full);
-        if (files.length >= MAX_FILES) return;
+        if (files.length >= this.env.config.knowledge.indexMaxFiles) return;
       }
     };
     walk(root);
@@ -91,8 +112,8 @@ export class KnowledgeService {
       report.scanned += 1;
       try {
         const stat = fs.statSync(file);
-        if (stat.size > MAX_FILE_BYTES) {
-          report.skipped.push(`${file} (exceeds ${MAX_FILE_BYTES} bytes)`);
+        if (stat.size > this.env.config.knowledge.indexMaxFileBytes) {
+          report.skipped.push(`${file} (exceeds ${this.env.config.knowledge.indexMaxFileBytes} bytes)`);
           continue;
         }
         const raw = fs.readFileSync(file, 'utf8');
@@ -102,7 +123,12 @@ export class KnowledgeService {
         }
         const rel = path.relative(root, file);
         const realPath = fs.realpathSync(file);
-        const id = stableNoteId(realPath);
+        const rawMetaEarly = parseFrontMatter(raw);
+        const declaredId = frontMatterNoteId(rawMetaEarly.id);
+        if (declaredId && seenIds.has(declaredId)) {
+          report.errors.push(`Duplicate front-matter id "${rawMetaEarly.id}" in ${rel} — indexed by path instead.`);
+        }
+        const id = declaredId && !seenIds.has(declaredId) ? declaredId : stableNoteId(realPath);
         seenIds.add(id);
         const contentHash = crypto.createHash('sha1').update(raw).digest('hex');
         const existing = this.db.getNote(id);
@@ -110,7 +136,7 @@ export class KnowledgeService {
           report.unchanged += 1;
           continue;
         }
-        const meta = parseFrontMatter(raw);
+        const meta = rawMetaEarly;
         const body = meta.body;
         const title = meta.title ?? firstHeading(body) ?? path.basename(file, path.extname(file));
         const category = meta.category ?? categoryHint ?? deriveCategory(rel);
@@ -124,6 +150,7 @@ export class KnowledgeService {
           contentHash,
           excerpt,
           sourceKind: 'file',
+          tags: (meta.tags ?? []).join(','),
           mtime: Math.floor(stat.mtimeMs),
           size: stat.size
         });
@@ -134,10 +161,11 @@ export class KnowledgeService {
       }
     }
 
-    // Remove notes from this root that no longer exist on disk.
+    // Remove notes from this root that the scan did not produce (deleted file, or identity moved
+    // to a front-matter id). Nothing outside the scanned root is touched.
     for (const note of this.db.listNotes(5000)) {
       if (!note.path.startsWith(root + path.sep)) continue;
-      if (!seenIds.has(note.id) && !fs.existsSync(note.path)) {
+      if (!seenIds.has(note.id)) {
         this.db.deleteNote(note.id);
         report.removed += 1;
       }
@@ -149,6 +177,123 @@ export class KnowledgeService {
   }
 
   /** Recompute wikilink/title-reference edges for every indexed note. */
+  /** Serialises a note back to disk, preserving front matter (used by edit/move). */
+  private writeNoteFile(
+    file: string,
+    meta: { title: string; category: string; tags: string[]; created?: string; noteId?: string },
+    body: string
+  ): void {
+    const lines = ['---'];
+    if (meta.noteId) lines.push(`id: ${meta.noteId}`);
+    lines.push(`title: ${meta.title}`, `category: ${meta.category}`);
+    if (meta.tags.length > 0) lines.push(`tags: ${meta.tags.join(', ')}`);
+    if (meta.created) lines.push(`created: ${meta.created}`);
+    lines.push('---', '', body.replace(/\s+$/, '') + '\n');
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, lines.join('\n'), 'utf8');
+    fs.renameSync(tmp, file);
+  }
+
+  /** Edits a note's body and/or metadata, then re-indexes it. */
+  updateNote(
+    id: string,
+    patch: { title?: string; category?: string; tags?: string[]; content?: string }
+  ): { noteId: string; title: string; tags: string[]; path: string } {
+    const note = this.db.getNote(id);
+    if (!note) throw new Error(`Unknown note: ${id}`);
+    resolveWithinRoots(this.env, note.path, { mustExist: true });
+    const meta = parseFrontMatter(fs.readFileSync(note.path, 'utf8'));
+    const title = (patch.title ?? note.title).slice(0, 200);
+    const category = (patch.category ?? note.category).slice(0, 40);
+    const tags = patch.tags ?? splitTags(note.tags);
+    const body = patch.content ?? meta.body;
+    // Keep the declared identity (or adopt the current id) so the note survives the rewrite.
+    this.writeNoteFile(note.path, { title, category, tags, created: meta.created, noteId: meta.id ?? id }, body);
+    this.indexFolder(this.noteRoot(note.path), category);
+    const updated = this.db.getNote(id) ?? this.db.listNotes(5000).find((n) => n.path === note.path);
+    this.db.audit({ actor: 'user', action: 'NOTE_UPDATED', target: id, decision: 'ALLOW', detail: title });
+    return { noteId: updated?.id ?? id, title: updated?.title ?? title, tags: splitTags(updated?.tags), path: note.path };
+  }
+
+  /** Moves or renames a note inside the allowed roots and re-indexes both sides. */
+  moveNote(id: string, target: string): { from: string; to: string; noteId: string } {
+    const note = this.db.getNote(id);
+    if (!note) throw new Error(`Unknown note: ${id}`);
+    const source = resolveWithinRoots(this.env, note.path, { mustExist: true });
+    const wantsDir = target.endsWith(path.sep) || target.endsWith('/');
+    const resolved = resolveWithinRoots(this.env, target, { mustExist: false });
+    const destination = wantsDir ? path.join(resolved, path.basename(source)) : resolved;
+    if (fs.existsSync(destination)) throw new Error(`Destination already exists: ${destination}`);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.renameSync(source, destination);
+    this.db.deleteNote(id);
+    this.repairFts();
+    this.indexFolder(this.noteRoot(destination));
+    const moved = this.db.listNotes(5000).find((n) => n.path === destination);
+    this.db.audit({ actor: 'user', action: 'NOTE_MOVED', target: `${source} → ${destination}`, decision: 'ALLOW' });
+    return { from: source, to: destination, noteId: moved?.id ?? '' };
+  }
+
+  /** Soft-deletes a note: the file moves to <data dir>/trash and can be restored. */
+  deleteNote(id: string): { trashed: string; noteId: string } {
+    const note = this.db.getNote(id);
+    if (!note) throw new Error(`Unknown note: ${id}`);
+    const source = resolveWithinRoots(this.env, note.path, { mustExist: true });
+    const trashDir = path.join(this.env.dataDir, 'trash');
+    fs.mkdirSync(trashDir, { recursive: true });
+    const stamped = path.join(trashDir, `${Date.now()}-${path.basename(source)}`);
+    fs.renameSync(source, stamped);
+    this.db.deleteNote(id);
+    this.repairFts();
+    this.rebuildLinks();
+    this.db.audit({ actor: 'user', action: 'NOTE_DELETED', target: id, decision: 'ALLOW', detail: `trash: ${stamped}` });
+    return { trashed: stamped, noteId: id };
+  }
+
+  /** Restores a previously trashed file to its original folder and re-indexes it. */
+  restoreNote(trashedPath: string, targetDir: string): { restored: string; noteId: string } {
+    // The trash lives outside the owner's allowed roots on purpose (deleted files must not be
+    // readable as normal notes), so restoring validates the trash directory explicitly.
+    const trashRoot = path.join(this.env.dataDir, 'trash');
+    const candidate = path.isAbsolute(trashedPath)
+      ? path.resolve(trashedPath)
+      : path.resolve(this.env.dataDir, trashedPath);
+    const rootReal = fs.existsSync(trashRoot) ? fs.realpathSync(trashRoot) : trashRoot;
+    const candidateReal = fs.existsSync(candidate) ? fs.realpathSync(candidate) : candidate;
+    if (!candidateReal.startsWith(rootReal + path.sep)) throw new Error('Only files inside the trash can be restored.');
+    if (!fs.existsSync(candidateReal) || !fs.statSync(candidateReal).isFile()) throw new Error('Trashed note not found.');
+    const source = candidateReal;
+    const dir = resolveWithinRoots(this.env, targetDir, { mustExist: false });
+    fs.mkdirSync(dir, { recursive: true });
+    const base = path.basename(source).replace(/^\d+-/, '');
+    let destination = path.join(dir, base);
+    if (fs.existsSync(destination)) destination = path.join(dir, `${Date.now()}-${base}`);
+    fs.copyFileSync(source, destination);
+    fs.rmSync(source);
+    this.indexFolder(this.noteRoot(destination));
+    const restored = this.db.listNotes(5000).find((n) => n.path === destination);
+    this.db.audit({ actor: 'user', action: 'NOTE_RESTORED', target: destination, decision: 'ALLOW' });
+    return { restored: destination, noteId: restored?.id ?? '' };
+  }
+
+  /** Notes matching a tag (case-insensitive), optionally filtered by category. */
+  byTag(tag: string, category?: string): Array<{ id: string; title: string; category: string; tags: string[]; path: string }> {
+    const needle = tag.toLowerCase();
+    return this.db
+      .listNotes(5000)
+      .filter((n) => splitTags(n.tags).some((t) => t.toLowerCase() === needle))
+      .filter((n) => (category ? n.category === category : true))
+      .map((n) => ({ id: n.id, title: n.title, category: n.category, tags: splitTags(n.tags), path: n.path }));
+  }
+
+  /** The indexed root a note belongs to (used to scope re-indexing after an edit). */
+  private noteRoot(file: string): string {
+    const sources: Array<{ rootPath: string }> = this.listSourceFolders();
+    const candidates = sources.filter((s) => file.startsWith(s.rootPath + path.sep));
+    if (candidates.length === 0) return path.dirname(file);
+    return candidates.sort((a, b) => b.rootPath.length - a.rootPath.length)[0]!.rootPath;
+  }
+
   /** Removes links that point at notes which no longer exist, then rebuilds. */
   repairLinks(): { removed: number } {
     const removed = this.db.db
@@ -201,9 +346,11 @@ export class KnowledgeService {
       noteId: r.id,
       title: r.title,
       category: r.category,
+      tags: splitTags(r.tags),
       path: r.path,
       snippet: redact(r.snippet ?? r.excerpt),
-      score: Number.isFinite(r.rank) ? Number(r.rank.toFixed(4)) : 0,
+      // bm25 in SQLite returns negative values (more negative = better); expose a positive score.
+      score: Number.isFinite(r.rank) ? Number(Math.abs(r.rank).toFixed(4)) : 0,
       updatedAt: r.updatedAt
     }));
   }
@@ -231,8 +378,18 @@ export class KnowledgeService {
     let rows = this.db.graphNodeRows();
     if (opts.category) rows = rows.filter((r) => r.category === opts.category);
     if (opts.query) {
-      const q = opts.query.toLowerCase();
-      rows = rows.filter((r) => r.title.toLowerCase().includes(q) || r.excerpt.toLowerCase().includes(q));
+      // The filter is the same relevance engine as search: full-text hits first, then a token
+      // match over title/category/tags so that "backup runbook" still finds
+      // "Backup and Restore Runbook". Literal substring matching hid real notes.
+      const tokens = opts.query.toLowerCase().split(/\s+/).filter(Boolean);
+      const ranks = new Map<string, number>();
+      for (const [i, hit] of this.db.searchNotes(opts.query, 1000).entries()) ranks.set(hit.id, i);
+      rows = rows.filter((r) => {
+        if (ranks.has(r.id)) return true;
+        const hay = `${r.title} ${r.category} ${r.tags} ${r.excerpt}`.toLowerCase();
+        return tokens.length > 0 && tokens.every((t) => hay.includes(t));
+      });
+      rows.sort((a, b) => (ranks.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (ranks.get(b.id) ?? Number.MAX_SAFE_INTEGER));
     }
     const truncated = rows.length > limit;
     rows = rows.slice(0, limit);
@@ -242,6 +399,7 @@ export class KnowledgeService {
       id: r.id,
       title: r.title,
       category: r.category,
+      tags: splitTags(r.tags),
       excerpt: r.excerpt,
       sourceKind: r.sourceKind,
       sourcePath: r.path,
@@ -333,20 +491,32 @@ export class KnowledgeService {
   }
 }
 
-function parseFrontMatter(raw: string): { title?: string; category?: string; body: string } {
+type FrontMatter = { id?: string; title?: string; category?: string; tags?: string[]; created?: string; body: string };
+
+function parseFrontMatter(raw: string): FrontMatter {
   if (!raw.startsWith('---')) return { body: raw };
   const end = raw.indexOf('\n---', 3);
   if (end === -1) return { body: raw };
   const header = raw.slice(3, end);
   const body = raw.slice(end + 4).replace(/^\s*\n/, '');
-  const out: { title?: string; category?: string; body: string } = { body };
+  const out: FrontMatter = { body };
   for (const line of header.split('\n')) {
     const m = /^(\w+)\s*:\s*(.+)$/.exec(line.trim());
     if (!m) continue;
     const key = (m[1] ?? '').toLowerCase();
     const value = (m[2] ?? '').replace(/^["']|["']$/g, '').trim();
+    if (key === 'id') out.id = value;
     if (key === 'title') out.title = value;
     if (key === 'category') out.category = value;
+    if (key === 'created' || key === 'date') out.created = value;
+    if (key === 'tags') {
+      out.tags = value
+        .replace(/^\[|\]$/g, '')
+        .split(/[,\s]+/)
+        .map((t) => t.trim().replace(/^#/, ''))
+        .filter(Boolean)
+        .slice(0, 12);
+    }
   }
   return out;
 }
@@ -358,6 +528,8 @@ function firstHeading(body: string): string | undefined {
 
 function deriveCategory(rel: string): string {
   const parts = rel.split(path.sep);
-  if (parts.length > 1) return (parts[0] ?? 'General').replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 40);
-  return 'General';
+  if (parts.length <= 1) return 'General';
+  // "01-Personal" → "Personal"; "08-Meeting-Notes" → "Meeting Notes".
+  const raw = (parts[0] ?? 'General').replace(/^\d+[-_.\s]*/, '').replace(/[_-]+/g, ' ').trim();
+  return (raw || 'General').replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 40);
 }

@@ -1,4 +1,5 @@
 import { Db } from './db.js';
+import { applyConfiguration } from './bootstrap.js';
 import { CredentialVault } from './vault.js';
 import { PermissionService } from './permissions.js';
 import { KnowledgeService } from './knowledge.js';
@@ -14,6 +15,8 @@ import type { Env } from './env.js';
 
 export interface Services {
   env: Env;
+  /** Result of applying the central configuration to persisted state. */
+  appliedConfiguration?: { applied: string[]; notes: string[] };
   db: Db;
   vault: CredentialVault;
   permissions: PermissionService;
@@ -31,6 +34,9 @@ export interface Services {
 export function createServices(env: Env): Services {
   const db = new Db(env);
   const vault = new CredentialVault(env);
+  // Central configuration → runtime state (model ids, base URLs, voice name,
+  // dev credential bootstrap). Runs before any subsystem is used.
+  const applied = applyConfiguration(db, vault, env.config);
   const permissions = new PermissionService(db);
   const knowledge = new KnowledgeService(db, env);
   const memory = new MemoryService(db);
@@ -49,5 +55,5 @@ export function createServices(env: Env): Services {
     resolveCredential: (ref: string) => vault.resolve(ref)
   });
   const orchestrator = new Orchestrator(db, env, permissions, knowledge, memory, incidents, models, tools);
-  return { env, db, vault, permissions, knowledge, memory, incidents, models, mcp, voice, updates, orchestrator, tools };
+  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, mcp, voice, updates, orchestrator, tools };
 }

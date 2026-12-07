@@ -209,9 +209,24 @@ export const backupCreate: ToolDefinition<Record<string, never>> = {
   scope: () => 'database',
   async run(ctx) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const dest = path.join(ctx.env.dataDir, 'backups', `jarvis-${stamp}.sqlite`);
+    const dir = ctx.env.config.backups.dir;
+    fs.mkdirSync(dir, { recursive: true });
+    const dest = path.join(dir, `jarvis-${stamp}.sqlite`);
     try {
       ctx.db.backupTo(dest);
+      const keep = ctx.env.config.backups.retention;
+      const existing = fs
+        .readdirSync(dir)
+        .filter((f) => f.endsWith('.sqlite'))
+        .map((f) => ({ file: f, at: fs.statSync(path.join(dir, f)).mtimeMs }))
+        .sort((a, b) => b.at - a.at);
+      for (const stale of existing.slice(keep)) {
+        try {
+          fs.rmSync(path.join(dir, stale.file));
+        } catch {
+          /* retention is best-effort; a locked file is retried next run */
+        }
+      }
       const integrity = ctx.db.integrity();
       const size = fs.statSync(dest).size;
       return {
@@ -234,7 +249,7 @@ export const backupList: ToolDefinition<Record<string, never>> = {
   schema: z.object({}),
   scope: () => 'database',
   async run(ctx) {
-    const dir = path.join(ctx.env.dataDir, 'backups');
+    const dir = ctx.env.config.backups.dir;
     const files = fs.existsSync(dir)
       ? fs.readdirSync(dir).filter((f) => f.endsWith('.sqlite')).map((f) => {
           const st = fs.statSync(path.join(dir, f));
@@ -264,5 +279,98 @@ export const reminderCreate: ToolDefinition<{ text: string; inMinutes: number }>
       evidence: [{ kind: 'db_readback', title: 'Reminder persisted', body: { id, dueAt } }],
       summary: `Reminder set for ${new Date(dueAt).toLocaleString()}: ${input.text}`
     };
+  }
+};
+
+/* --------------------------- note management ------------------------ */
+export const noteUpdate: ToolDefinition<{ noteId: string; title?: string; category?: string; tags?: string[]; content?: string }> = {
+  id: 'note.update',
+  capabilityId: 'note.update',
+  title: 'Edit note',
+  schema: z.object({
+    noteId: z.string().min(3).max(120),
+    title: z.string().min(1).max(200).optional(),
+    category: z.string().min(1).max(40).optional(),
+    tags: z.array(z.string().min(1).max(40)).max(12).optional(),
+    content: z.string().max(400000).optional()
+  }),
+  scope: (i) => i.noteId,
+  async run(ctx, input) {
+    try {
+      const result = ctx.knowledge.updateNote(input.noteId, input);
+      return {
+        status: 'OK',
+        output: result,
+        evidence: [{ kind: 'db_readback', title: `Note updated: ${result.title}`, body: { noteId: result.noteId, tags: result.tags, path: result.path } }],
+        summary: `Updated “${result.title}” and re-indexed it.`
+      };
+    } catch (err) {
+      return { status: 'ERROR', summary: 'Note update failed.', error: (err as Error).message };
+    }
+  }
+};
+
+export const noteMove: ToolDefinition<{ noteId: string; target: string }> = {
+  id: 'note.move',
+  capabilityId: 'note.move',
+  title: 'Move note',
+  schema: z.object({ noteId: z.string().min(3).max(120), target: z.string().min(1).max(500) }),
+  scope: (i) => i.target,
+  async run(ctx, input) {
+    try {
+      const result = ctx.knowledge.moveNote(input.noteId, input.target);
+      return {
+        status: 'OK',
+        output: result,
+        evidence: [{ kind: 'db_readback', title: 'Note moved', body: result }],
+        summary: `Moved the note to ${result.to}.`
+      };
+    } catch (err) {
+      return { status: 'ERROR', summary: 'Note move failed.', error: (err as Error).message };
+    }
+  }
+};
+
+export const noteDelete: ToolDefinition<{ noteId: string }> = {
+  id: 'note.delete',
+  capabilityId: 'note.delete',
+  title: 'Delete note',
+  schema: z.object({ noteId: z.string().min(3).max(120) }),
+  scope: (i) => i.noteId,
+  preview: (i) => `DELETE NOTE (recoverable)\n  ${i.noteId}\n  The file moves to data/trash and the index entry is removed.`,
+  async run(ctx, input) {
+    try {
+      const note = ctx.db.getNote(input.noteId);
+      const result = ctx.knowledge.deleteNote(input.noteId);
+      return {
+        status: 'OK',
+        output: result,
+        evidence: [{ kind: 'db_readback', title: `Note trashed: ${note?.title ?? input.noteId}`, body: result }],
+        summary: `Moved “${note?.title ?? input.noteId}” to the trash; it can be restored.`
+      };
+    } catch (err) {
+      return { status: 'ERROR', summary: 'Note delete failed.', error: (err as Error).message };
+    }
+  }
+};
+
+export const noteRestore: ToolDefinition<{ trashedPath: string; targetDir: string }> = {
+  id: 'note.restore',
+  capabilityId: 'note.restore',
+  title: 'Restore note',
+  schema: z.object({ trashedPath: z.string().min(3).max(500), targetDir: z.string().min(1).max(500) }),
+  scope: (i) => i.targetDir,
+  async run(ctx, input) {
+    try {
+      const result = ctx.knowledge.restoreNote(input.trashedPath, input.targetDir);
+      return {
+        status: 'OK',
+        output: result,
+        evidence: [{ kind: 'db_readback', title: 'Note restored', body: result }],
+        summary: `Restored the note to ${result.restored}.`
+      };
+    } catch (err) {
+      return { status: 'ERROR', summary: 'Note restore failed.', error: (err as Error).message };
+    }
   }
 };

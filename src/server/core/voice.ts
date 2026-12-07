@@ -20,7 +20,7 @@ interface LiveServerMessage {
 }
 
 const LIVE_MODEL_PROFILE = 'gemini.live';
-const MAX_RECONNECTS = 5;
+const MAX_RECONNECTS_DEFAULT = 5;
 
 /**
  * Gemini Live voice bridge.
@@ -46,6 +46,11 @@ export class VoiceService {
   ) {}
 
   /** Separate configuration: liveModelId and voiceName are distinct settings. */
+  private maxReconnects(): number {
+    const raw = Number(this.db.getSetting('voice.reconnectAttempts') ?? MAX_RECONNECTS_DEFAULT);
+    return Number.isFinite(raw) && raw >= 0 ? raw : MAX_RECONNECTS_DEFAULT;
+  }
+
   config(): { liveModelId: string; voiceName: string; credentialRef: string; credentialPresent: boolean; valid: boolean; detail: string } {
     const profile = this.db.getModelProfile(LIVE_MODEL_PROFILE);
     const voiceName = this.db.getSetting('voice.voiceName') ?? 'Charon';
@@ -138,7 +143,7 @@ export class VoiceService {
         if (this.heartbeat) clearInterval(this.heartbeat);
         this.socket = null;
         if (this.state === 'CLOSED') return;
-        if (this.attempts < MAX_RECONNECTS) {
+        if (this.attempts < this.maxReconnects()) {
           this.attempts += 1;
           const delay = Math.min(30_000, 800 * 2 ** this.attempts) + Math.floor(Math.random() * 400);
           this.state = 'RECONNECTING';
@@ -250,7 +255,7 @@ export class VoiceService {
 
   async stop(): Promise<void> {
     this.state = 'CLOSED';
-    this.attempts = MAX_RECONNECTS;
+    this.attempts = this.maxReconnects();
     if (this.heartbeat) clearInterval(this.heartbeat);
     try {
       this.socket?.close();

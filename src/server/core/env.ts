@@ -1,6 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import crypto from 'node:crypto';
+import { buildConfig, isTestEnvironment, loadDotEnv, loadOrCreateToken, loadOrCreateVaultKey, type AppConfig } from './config.js';
+import { configureLogging } from './logging.js';
 
 export interface Env {
   port: number;
@@ -10,112 +11,66 @@ export interface Env {
   webDist: string;
   allowedRoots: string[];
   authToken: string;
+  authTokenOrigin: 'environment' | 'file';
   vaultKey: Buffer;
+  vaultKeyOrigin: 'environment' | 'file';
   isProd: boolean;
   appVersion: string;
-  /** Which .env file was read (if any) and the keys it supplied. Names only, never values. */
-  envFile?: { path: string; applied: string[]; ignored: string[] };
+  /** Validated configuration for every subsystem (single source of truth). */
+  config: AppConfig;
+  /** Convenience copy of the .env load result. */
+  envFile: AppConfig['envFile'];
 }
 
-/**
- * Minimal, dependency-free `.env` loader.
- *
- * Real environment variables always win, so an exported value can never be
- * silently overridden by a file. Values are never logged, echoed or returned —
- * only the key names are reported back.
- */
-export function loadDotEnv(file = process.env.JARVIS_ENV_FILE ?? '.env'): { path: string; applied: string[]; ignored: string[] } {
-  const result: { path: string; applied: string[]; ignored: string[] } = { path: '', applied: [], ignored: [] };
-  if (!file || file === 'off' || file === 'none') return result;
-  const full = path.resolve(file);
-  result.path = full;
-  if (!fs.existsSync(full)) return result;
-  const text = fs.readFileSync(full, 'utf8');
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
-    if (!m) continue;
-    const key = m[1] as string;
-    let value = (m[2] ?? '').trim();
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1);
-    } else {
-      const hash = value.indexOf(' #');
-      if (hash >= 0) value = value.slice(0, hash).trim();
-    }
-    if (!value) continue;
-    if (process.env[key] !== undefined) {
-      result.ignored.push(key);
-      continue;
-    }
-    process.env[key] = value;
-    result.applied.push(key);
-  }
-  return result;
-}
+export { loadDotEnv };
 
 function ensureDir(p: string): string {
   fs.mkdirSync(p, { recursive: true, mode: 0o700 });
   return p;
 }
 
-function loadOrCreateToken(dataDir: string): string {
-  const fromEnv = process.env.JARVIS_AUTH_TOKEN?.trim();
-  if (fromEnv && fromEnv.length >= 16) return fromEnv;
-  const tokenPath = path.join(dataDir, 'token.txt');
-  if (fs.existsSync(tokenPath)) {
-    const existing = fs.readFileSync(tokenPath, 'utf8').trim();
-    if (existing.length >= 16) return existing;
-  }
-  const token = crypto.randomBytes(32).toString('base64url');
-  fs.writeFileSync(tokenPath, token + '\n', { mode: 0o600 });
-  return token;
-}
-
 /**
- * Vault key. In production the owner supplies JARVIS_VAULT_KEY (32+ bytes).
- * Otherwise a random key file is created with 0600 permissions inside the data dir.
- * This is documented in docs/SECURITY.md — it is file-permission protected, not
- * OS-keychain backed, because the runtime is browser-only (no Electron safeStorage).
+ * Builds the process-wide configuration from the central `.env` file and the
+ * real environment. Every module receives this object; no other module reads
+ * `process.env` (enforced by `npm run config:check`).
  */
-function loadOrCreateVaultKey(dataDir: string): Buffer {
-  const fromEnv = process.env.JARVIS_VAULT_KEY?.trim();
-  if (fromEnv && fromEnv.length >= 32) return crypto.createHash('sha256').update(fromEnv).digest();
-  const keyPath = path.join(dataDir, 'vault.key');
-  if (fs.existsSync(keyPath)) {
-    const raw = fs.readFileSync(keyPath, 'utf8').trim();
-    if (/^[0-9a-f]{64}$/.test(raw)) return Buffer.from(raw, 'hex');
-  }
-  const key = crypto.randomBytes(32);
-  fs.writeFileSync(keyPath, key.toString('hex') + '\n', { mode: 0o600 });
-  return key;
-}
-
 export function loadEnv(overrides: Partial<Env> = {}): Env {
-  // Tests supply their own environment; a developer's .env must not leak into them.
-  const envFile = process.env.VITEST ? { path: '.env', applied: [], ignored: [] } : loadDotEnv();
-  const dataDir = ensureDir(path.resolve(overrides.dataDir ?? process.env.JARVIS_DATA_DIR ?? './data'));
-  const allowedRootsRaw = process.env.JARVIS_ALLOWED_ROOTS ?? path.join(dataDir, 'workspace');
-  const allowedRoots = allowedRootsRaw
-    .split(',')
-    .map((p) => p.trim())
-    .filter(Boolean)
-    .map((p) => path.resolve(p));
+  // Tests supply their own isolated environment; a developer's .env must not leak in.
+  const skipFile = isTestEnvironment();
+  const config = overrides.config ?? buildConfig({ skipFile });
+  const dataDir = ensureDir(overrides.dataDir ?? config.dataDir);
+  const allowedRoots = overrides.allowedRoots ?? config.security.allowedRoots;
   allowedRoots.forEach(ensureDir);
 
-  const env: Env = {
-    port: Number(overrides.port ?? process.env.JARVIS_PORT ?? 4173),
-    host: process.env.JARVIS_HOST ?? '0.0.0.0',
+  const dbPath = overrides.dbPath ?? (overrides.dataDir ? path.join(dataDir, 'jarvis.sqlite') : config.dbPath);
+  // Derived paths follow the effective data directory, so overrides and tests stay coherent.
+  config.dataDir = dataDir;
+  config.dbPath = dbPath;
+  if (!config.backups.dirFromEnv) config.backups.dir = path.join(dataDir, 'backups');
+  if (!config.desktop.screenshotDirFromEnv) config.desktop.screenshotDir = path.join(dataDir, 'screenshots');
+  const token = overrides.authToken
+    ? { token: overrides.authToken, origin: 'environment' as const }
+    : loadOrCreateToken(dataDir, config.security.authToken);
+  const vault = overrides.vaultKey
+    ? { key: overrides.vaultKey, origin: 'environment' as const }
+    : loadOrCreateVaultKey(dataDir, config.security.vaultKey);
+
+  configureLogging({ level: skipFile ? 'warn' : config.logLevel, file: skipFile ? null : config.logFile });
+
+  return {
+    port: overrides.port ?? config.port,
+    host: overrides.host ?? config.host,
     dataDir,
-    dbPath: path.join(dataDir, 'jarvis.sqlite'),
-    webDist: path.resolve(overrides.webDist ?? './dist/web'),
+    dbPath,
+    webDist: overrides.webDist ?? config.webDist,
     allowedRoots,
-    authToken: overrides.authToken ?? loadOrCreateToken(dataDir),
-    vaultKey: overrides.vaultKey ?? loadOrCreateVaultKey(dataDir),
-    isProd: (process.env.NODE_ENV ?? 'production') === 'production',
-    appVersion: '5.0.0',
-    envFile
+    authToken: token.token,
+    authTokenOrigin: token.origin,
+    vaultKey: vault.key,
+    vaultKeyOrigin: vault.origin,
+    isProd: config.nodeEnv === 'production',
+    appVersion: config.publicConfig.version,
+    config,
+    envFile: config.envFile
   };
-  return env;
 }

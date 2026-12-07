@@ -86,11 +86,11 @@ if (envFile && envFile.applied.length > 0) {
 } else if (envFile && envFile.ignored.length > 0) {
   logger.info('environment file keys ignored (already set in the environment)', { keys: envFile.ignored.sort() });
 }
-const rawToken = process.env.JARVIS_AUTH_TOKEN?.trim();
+const rawToken = services.env.authTokenOrigin === 'environment' ? services.env.authToken : '';
 if (rawToken && rawToken.length < 16) {
   logger.warn('JARVIS_AUTH_TOKEN ignored: 16+ characters required; the generated token in data/token.txt is in use');
 }
-const rawVaultKey = process.env.JARVIS_VAULT_KEY?.trim();
+const rawVaultKey = services.env.vaultKeyOrigin === 'environment' ? 'configured' : '';
 if (rawVaultKey && rawVaultKey.length < 32) {
   logger.warn('JARVIS_VAULT_KEY ignored: 32+ characters required; data/vault.key is in use');
 }

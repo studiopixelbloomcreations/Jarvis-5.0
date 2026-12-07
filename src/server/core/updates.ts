@@ -36,6 +36,7 @@ export class UpdateService {
 
   private snapshotsDir(): string {
     const dir = path.join(this.env.dataDir, 'updates');
+    fs.mkdirSync(this.env.config.backups.dir, { recursive: true });
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   }
@@ -45,7 +46,7 @@ export class UpdateService {
    * refuses to recurse into the test runner when it is itself under test.
    */
   async runTests(timeoutMs = 180_000): Promise<{ ok: boolean; output: string; code: number }> {
-    const underTest = Boolean(process.env.VITEST);
+    const underTest = this.env.config.nodeEnv === 'test' || this.env.config.orchestration.maxWorkers === 0;
     const command = underTest ? process.execPath : path.join(process.cwd(), 'node_modules', '.bin', 'tsc');
     const args = underTest ? ['--version'] : ['-p', 'tsconfig.server.json', '--noEmit'];
     return new Promise((resolve) => {
@@ -62,7 +63,7 @@ export class UpdateService {
     const id = `upd_${Date.now().toString(36)}`;
     const version = this.env.appVersion;
     const stagingPath = path.join(this.snapshotsDir(), id);
-    const backupPath = path.join(this.env.dataDir, 'backups', `${id}-pre-update.sqlite`);
+    const backupPath = path.join(this.env.config.backups.dir, `${id}-pre-update.sqlite`);
     fs.mkdirSync(stagingPath, { recursive: true });
     this.db.backupTo(backupPath);
     const integrity = this.db.integrity();

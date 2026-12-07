@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { ToolDefinition, ToolOutcome } from './types.js';
 import { redact } from '../core/logging.js';
 
-const MAX_BYTES = 500_000;
+
 
 function isPrivateAddress(ip: string): boolean {
   if (net.isIPv4(ip)) {
@@ -52,14 +52,14 @@ export const webFetch: ToolDefinition<{ url: string }> = {
   schema: z.object({ url: z.string().url().max(2000) }),
   scope: (i) => new URL(i.url).hostname,
   preview: (i) => `FETCH WEB PAGE\n  ${i.url}`,
-  async run(_ctx, input) {
+  async run(ctx, input) {
     try {
       const url = await assertPublicUrl(input.url);
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15000);
+      const timer = setTimeout(() => controller.abort(), ctx.env.config.search.fetchTimeoutMs);
       const res = await fetch(url, { signal: controller.signal, redirect: 'follow', headers: { 'user-agent': 'JARVIS/5.0 (+local assistant)' } });
       clearTimeout(timer);
-      const buf = Buffer.from(await res.arrayBuffer()).subarray(0, MAX_BYTES);
+      const buf = Buffer.from(await res.arrayBuffer()).subarray(0, ctx.env.config.search.fetchMaxBytes);
       const contentType = res.headers.get('content-type') ?? 'unknown';
       const raw = buf.toString('utf8');
       const text = contentType.includes('html') ? htmlToText(raw) : raw;
@@ -128,7 +128,7 @@ export const webSearch: ToolDefinition<{ query: string; count: number }> = {
       if (provider === 'brave') {
         const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(input.query)}&count=${input.count}`, {
           headers: { 'X-Subscription-Token': key, accept: 'application/json' },
-          signal: AbortSignal.timeout(15000)
+          signal: AbortSignal.timeout(ctx.env.config.search.fetchTimeoutMs)
         });
         if (!res.ok) return { status: 'ERROR', summary: `Brave search returned HTTP ${res.status}.`, error: await res.text().then((t) => t.slice(0, 400)) };
         const json = (await res.json()) as { web?: { results?: Array<{ title: string; url: string; description: string; age?: string }> } };

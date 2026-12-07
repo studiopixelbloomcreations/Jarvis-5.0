@@ -59,6 +59,8 @@ export interface NoteRow {
   contentHash: string;
   excerpt: string;
   sourceKind: string;
+  /** Comma-separated tags from front matter ('' when none). */
+  tags: string;
   mtime: number;
   size: number;
   createdAt: string;
@@ -224,6 +226,13 @@ CREATE TABLE IF NOT EXISTS reminders (
 );
 `
   }
+  ,  {
+    id: '002_note_tags',
+    sql: `
+ALTER TABLE notes ADD COLUMN tags TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_notes_category ON notes(category);
+`
+  },
 ];
 
 const DEFAULT_PROFILES = [
@@ -308,7 +317,7 @@ const mapStep = (r: any): StepRow => ({
 
 const mapNote = (r: any): NoteRow => ({
   id: r.id, path: r.path, title: r.title, category: r.category, content: r.content, contentHash: r.content_hash,
-  excerpt: r.excerpt, sourceKind: r.source_kind, mtime: r.mtime, size: r.size, createdAt: r.created_at,
+  excerpt: r.excerpt, sourceKind: r.source_kind, tags: String(r.tags ?? ''), mtime: r.mtime, size: r.size, createdAt: r.created_at,
   updatedAt: r.updated_at, indexedAt: r.indexed_at
 });
 
@@ -495,22 +504,33 @@ export class Db {
   }
 
   /* ------------------------------ notes ------------------------------ */
-  upsertNote(n: Omit<NoteRow, 'createdAt' | 'updatedAt' | 'indexedAt'>): { inserted: boolean } {
+  /**
+   * Inserts or updates a note. The id passed in is authoritative: if the row currently stored for
+   * this path has a different id (e.g. the file gained a front-matter id), the old row and its
+   * links are removed and the note is re-created under the new, stable id.
+   */
+  upsertNote(n: Omit<NoteRow, 'createdAt' | 'updatedAt' | 'indexedAt'>): { inserted: boolean; reidentified?: string } {
     const now = new Date().toISOString();
-    const existing = this.db.prepare('SELECT id FROM notes WHERE path = ?').get(n.path) as { id: string } | undefined;
-    const id = existing?.id ?? n.id;
+    let existing = this.db.prepare('SELECT id FROM notes WHERE path = ?').get(n.path) as { id: string } | undefined;
+    let reidentified: string | undefined;
+    if (existing && existing.id !== n.id) {
+      reidentified = existing.id;
+      this.deleteNote(existing.id);
+      existing = undefined;
+    }
+    const id = n.id;
     if (existing) {
       this.db
-        .prepare('UPDATE notes SET title=?, category=?, content=?, content_hash=?, excerpt=?, source_kind=?, mtime=?, size=?, updated_at=?, indexed_at=? WHERE id=?')
-        .run(n.title, n.category, n.content, n.contentHash, n.excerpt, n.sourceKind, n.mtime, n.size, now, now, id);
+        .prepare('UPDATE notes SET title=?, category=?, content=?, content_hash=?, excerpt=?, source_kind=?, tags=?, mtime=?, size=?, updated_at=?, indexed_at=? WHERE id=?')
+        .run(n.title, n.category, n.content, n.contentHash, n.excerpt, n.sourceKind, n.tags, n.mtime, n.size, now, now, id);
       this.db.prepare('DELETE FROM notes_fts WHERE note_id = ?').run(id);
     } else {
       this.db
-        .prepare('INSERT INTO notes (id, path, title, category, content, content_hash, excerpt, source_kind, mtime, size, created_at, updated_at, indexed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(id, n.path, n.title, n.category, n.content, n.contentHash, n.excerpt, n.sourceKind, n.mtime, n.size, now, now, now);
+        .prepare('INSERT INTO notes (id, path, title, category, content, content_hash, excerpt, source_kind, tags, mtime, size, created_at, updated_at, indexed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(id, n.path, n.title, n.category, n.content, n.contentHash, n.excerpt, n.sourceKind, n.tags, n.mtime, n.size, now, now, now);
     }
     this.db.prepare('INSERT INTO notes_fts (note_id, title, body) VALUES (?, ?, ?)').run(id, n.title, n.content);
-    return { inserted: !existing };
+    return { inserted: !existing, reidentified };
   }
 
   deleteNote(id: string): void {
@@ -536,6 +556,36 @@ export class Db {
       .filter(Boolean)
       .map((t) => `"${t}"*`)
       .join(' OR ');
+    /** Notes whose tag list contains the term exactly (tags are a retrieval hint, not FTS text). */
+    const tagHits = (term: string): Array<NoteRow & { snippet: string; rank: number }> => {
+      const needle = term.toLowerCase().replace(/[^a-z0-9-]/g, '');
+      if (!needle) return [];
+      try {
+        const rows = this.db
+          .prepare(
+            `SELECT *, substr(content,1,160) AS snippet, -50.0 AS rank FROM notes
+             WHERE (',' || lower(replace(tags, ' ', '')) || ',') LIKE ? LIMIT ?`
+          )
+          .all(`%,${needle},%`, limit) as Array<Record<string, unknown>>;
+        return rows.map((r) => ({ ...mapNote(r), snippet: String(r.snippet ?? ''), rank: Number(r.rank ?? -50) }));
+      } catch {
+        return [];
+      }
+    };
+    /**
+     * Exact tag matches are boosted rather than appended: a note that matches both the text and
+     * a tag keeps one entry with the better (more negative) rank. Duplicates are never returned.
+     */
+    const merge = (primary: Array<NoteRow & { snippet: string; rank: number }>, extra: Array<NoteRow & { snippet: string; rank: number }>) => {
+      const byId = new Map<string, NoteRow & { snippet: string; rank: number }>();
+      for (const row of primary) byId.set(row.id, row);
+      for (const row of extra) {
+        const existing = byId.get(row.id);
+        byId.set(row.id, existing ? { ...existing, rank: Math.min(existing.rank, row.rank) } : row);
+      }
+      return [...byId.values()].sort((a, b) => a.rank - b.rank).slice(0, limit);
+    };
+    const singleTerm = safe.split(/\s+/).length === 1;
     try {
       const rows = this.db
         .prepare(
@@ -544,12 +594,14 @@ export class Db {
            WHERE notes_fts MATCH ? ORDER BY rank LIMIT ?`
         )
         .all(ftsQuery, limit) as Array<Record<string, unknown>>;
-      return rows.map((r) => ({ ...mapNote(r), snippet: String(r.snippet ?? ''), rank: Number(r.rank ?? 0) }));
+      const mapped = rows.map((r) => ({ ...mapNote(r), snippet: String(r.snippet ?? ''), rank: Number(r.rank ?? 0) }));
+      return singleTerm ? merge(mapped, tagHits(safe)) : mapped;
     } catch {
       const like = `%${safe}%`;
-      return (this.db
-        .prepare('SELECT *, substr(content,1,160) AS snippet, 0 AS rank FROM notes WHERE title LIKE ? OR content LIKE ? LIMIT ?')
-        .all(like, like, limit) as Array<Record<string, unknown>>).map((r) => ({ ...mapNote(r), snippet: String(r.snippet ?? ''), rank: 0 }));
+      const rows = (this.db
+        .prepare('SELECT *, substr(content,1,160) AS snippet, 0 AS rank FROM notes WHERE title LIKE ? OR content LIKE ? OR tags LIKE ? LIMIT ?')
+        .all(like, like, like, limit) as Array<Record<string, unknown>>).map((r) => ({ ...mapNote(r), snippet: String(r.snippet ?? ''), rank: 0 }));
+      return singleTerm ? merge(rows, tagHits(safe)) : rows;
     }
   }
 
@@ -722,6 +774,18 @@ export class Db {
            risk_note=excluded.risk_note, source_uri=excluded.source_uri`
       )
       .run(s.id, s.name, s.transport, s.command ?? null, JSON.stringify(s.args), s.url ?? null, s.publisher, s.version ?? null, s.status, s.riskNote ?? null, s.sourceUri ?? null, new Date().toISOString());
+  }
+
+  /**
+   * Removes a registered MCP server and every tool row that belongs to it. Used by the owner's
+   * "remove" action; connecting again requires an explicit re-registration.
+   */
+  removeMcpServer(id: string): boolean {
+    const existing = this.db.prepare('SELECT id FROM mcp_servers WHERE id = ?').get(id);
+    if (!existing) return false;
+    this.db.prepare('DELETE FROM mcp_tool_grants WHERE server_id = ?').run(id);
+    this.db.prepare('DELETE FROM mcp_servers WHERE id = ?').run(id);
+    return true;
   }
 
   listMcpServers(): Array<{ id: string; name: string; transport: string; command: string | null; args: string[]; url: string | null; publisher: string; version: string | null; status: string; risk_note: string | null; source_uri: string | null; last_checked_at: string | null }> {

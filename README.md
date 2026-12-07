@@ -67,8 +67,13 @@ files, logs or the renderer.
 
 ```powershell
 Copy-Item .env.example .env     # then edit .env
-npm run doctor                  # shows which keys the file supplied (names only)
+npm run config:check            # CONFIGURED / MISSING / INVALID / OPTIONAL / SEALED per variable
+npm run doctor                  # broader preflight; shows which keys the file supplied (names only)
 ```
+
+Full reference — every variable, its group, its validation rule and what may reach the browser:
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md). Only `src/server/core/config.ts` reads
+`process.env`; `npm run config:check` fails the build if a second reader appears.
 
 ## First five minutes
 
@@ -88,6 +93,13 @@ npm run doctor                  # shows which keys the file supplied (names only
 | `npm run build` | production build of both halves |
 | `npm run backup` | database snapshot with integrity check |
 | `npm run mcp:probe` | connect to a registered MCP server and print its tools |
+| `npm run config:check` | validate the whole configuration; exit 0 only when CONFIGURED |
+| `npm run config:template` | regenerate the committed, secrets-free `.env.example` |
+| `npm run test-data` | regenerate the 55-note validation corpus in `test-data/jarvis-validation` |
+| `npm run verify:knowledge` | import + search + CRUD verification against a running backend |
+| `npm run verify:retrieval` | grounded-answer verification (sources cited, four gates) |
+| `npm run verify:mcp` | registry → register → connect → grant → invoke → revoke → remove |
+| `npm run verify:browser` | Chromium end-to-end test of the built UI (needs Playwright) |
 
 ## Layout
 

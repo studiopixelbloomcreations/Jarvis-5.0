@@ -23,9 +23,7 @@ import type {
   VerificationGateResult
 } from '../../shared/contracts.js';
 
-const MAX_WORKERS = 3;
-const MAX_REPAIR_CYCLES = 2;
-const CONFIRM_TIMEOUT_MS = 5 * 60_000;
+
 
 export interface SubmitInput {
   text: string;
@@ -138,7 +136,18 @@ export class Orchestrator {
 
       // Persist the plan.
       plan.steps.forEach((spec, idx) => {
-        this.db.createStep({ id: `${taskId}_s${idx}`, taskId, ord: idx, agentId: spec.agentId, title: spec.title, dependsOn: spec.dependsOn, executor: spec.executor, profileId: spec.profileId });
+        // Step ids are derived from the plan key (not the index) so that the status updates and the
+        // evidence records written later resolve to the same row.
+        this.db.createStep({
+          id: `${taskId}_${spec.key}`,
+          taskId,
+          ord: idx,
+          agentId: spec.agentId,
+          title: spec.title,
+          dependsOn: spec.dependsOn.map((k) => `${taskId}_${k}`),
+          executor: spec.executor,
+          profileId: spec.profileId
+        });
       });
 
       const completed = new Set<string>();
@@ -158,7 +167,7 @@ export class Orchestrator {
           (s) => !completed.has(s.key) && !failed.has(s.key) && s.dependsOn.every((d) => completed.has(d) || failed.has(d))
         );
         if (ready.length === 0) break;
-        const batch = ready.slice(0, MAX_WORKERS);
+        const batch = ready.slice(0, this.env.config.orchestration.maxWorkers);
         const results = await Promise.all(batch.map((s) => this.executeStep(taskId, s, runs, state, blockers, incidentIds, modelsUsed)));
         for (const run of results) {
           runs.set(run.key, run);
@@ -209,7 +218,7 @@ export class Orchestrator {
         gates.forEach((g) => this.db.addGate(taskId, g));
         const failedGates = gates.filter((g) => g.status !== 'PASS');
         if (failedGates.length === 0) break;
-        if (repairCycle >= MAX_REPAIR_CYCLES) break;
+        if (repairCycle >= this.env.config.orchestration.repairCycles) break;
         repairCycle += 1;
         const inc = this.incidents.create({
           component: 'verification',
@@ -221,7 +230,7 @@ export class Orchestrator {
           reproduction: [`Re-run the verification gates for task ${taskId}`]
         });
         incidentIds.push(inc.id);
-        this.emit(taskId, 'REPAIR', `Gate failure recorded as ${inc.id}; attempting bounded repair (${repairCycle}/${MAX_REPAIR_CYCLES}).`);
+        this.emit(taskId, 'REPAIR', `Gate failure recorded as ${inc.id}; attempting bounded repair (${repairCycle}/${this.env.config.orchestration.repairCycles}).`);
         const repaired = this.attemptRepair(failedGates);
         if (!repaired) {
           this.emit(taskId, 'REPAIR', 'No automatic repair applies; stopping the repair loop.');
@@ -503,7 +512,7 @@ export class Orchestrator {
       const timer = setTimeout(() => {
         this.pending.delete(confirmationId);
         resolve(false);
-      }, CONFIRM_TIMEOUT_MS);
+      }, this.env.config.orchestration.confirmTimeoutMs);
       this.pending.set(confirmationId, { resolve, timer });
     });
   }

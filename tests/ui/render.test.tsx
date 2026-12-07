@@ -38,6 +38,7 @@ const node: GraphNode = {
   id: 'note-aaaaaaaaaaaaaaaa',
   title: 'Model routing notes',
   category: 'Models',
+  tags: ['models', 'routing'],
   excerpt: 'Gemini Live is the only audio provider.',
   sourceKind: 'file',
   sourcePath: '/tmp/workspace/notes/routing.md',

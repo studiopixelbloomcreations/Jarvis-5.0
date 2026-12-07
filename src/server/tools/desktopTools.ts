@@ -49,14 +49,17 @@ export const desktopLaunchApp: ToolDefinition<{ app: string }> = {
   schema: z.object({ app: z.string().min(2).max(40) }),
   scope: (i) => i.app,
   preview: (i) => `LAUNCH APPLICATION\n  ${i.app} (${APP_ALLOWLIST[i.app] ?? 'not allowlisted'})`,
-  async run(_ctx, input) {
+  async run(ctx, input) {
     if (!WIN) return unsupported('Application launching is not available on this platform.');
-    const exe = APP_ALLOWLIST[input.app];
+    // The configured allowlist narrows (never widens) the built-in map.
+    const configured = ctx.env.config.desktop.appsAllowlist.filter((a) => APP_ALLOWLIST[a]);
+    const permitted = configured.length > 0 ? configured : Object.keys(APP_ALLOWLIST);
+    const exe = permitted.includes(input.app) ? APP_ALLOWLIST[input.app] : undefined;
     if (!exe) {
       return {
         status: 'DENIED',
         summary: 'Application not allowlisted.',
-        error: `Allowlisted apps: ${Object.keys(APP_ALLOWLIST).join(', ')}`
+        error: `Allowlisted apps: ${permitted.join(', ')}`
       };
     }
     const res = await powershell(`Start-Process ${quote(exe)}`);
@@ -116,7 +119,7 @@ export const screenshot: ToolDefinition<Record<string, never>> = {
   scope: () => 'screen',
   async run(ctx) {
     if (!WIN) return unsupported('Screen capture is not available on this platform.');
-    const out = path.join(ctx.env.dataDir, 'screenshots', `shot-${Date.now()}.png`);
+    const out = path.join(ctx.env.config.desktop.screenshotDir, `shot-${Date.now()}.png`);
     const script = [
       'Add-Type -AssemblyName System.Windows.Forms,System.Drawing',
       '$b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds',

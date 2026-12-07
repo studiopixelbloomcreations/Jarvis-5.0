@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 /**
  * Structured logger with redaction. Every log line carries a correlation id when
  * available. Secrets are scrubbed BEFORE serialisation (SEC-005 / EVO-008).
@@ -35,6 +36,21 @@ export function containsSecret(input: string): boolean {
   });
 }
 
+let CONFIGURED_LEVEL: LogLevel | null = null;
+let LOG_FILE: string | null = null;
+
+/** Called once by env.ts with the validated configuration (single source of truth). */
+export function configureLogging(options: { level?: LogLevel; file?: string | null }): void {
+  if (options.level) CONFIGURED_LEVEL = options.level;
+  if (options.file !== undefined) LOG_FILE = options.file || null;
+}
+
+function activeLevel(): LogLevel {
+  return CONFIGURED_LEVEL ?? 'info';
+}
+
+const LEVEL_ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
+
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export interface Logger {
@@ -46,6 +62,7 @@ export interface Logger {
 }
 
 function emit(level: LogLevel, msg: string, bindings: Record<string, unknown>, meta?: Record<string, unknown>): void {
+  if (LEVEL_ORDER[level] < LEVEL_ORDER[activeLevel()]) return;
   const line = {
     ts: new Date().toISOString(),
     level,
@@ -56,12 +73,19 @@ function emit(level: LogLevel, msg: string, bindings: Record<string, unknown>, m
   const text = redact(line);
   if (level === 'error') process.stderr.write(text + '\n');
   else process.stdout.write(text + '\n');
+  if (LOG_FILE) {
+    try {
+      fs.appendFileSync(LOG_FILE, text + '\n', { mode: 0o600 });
+    } catch {
+      /* a failing log file must never take the app down */
+    }
+  }
 }
 
 export function createLogger(bindings: Record<string, unknown> = {}): Logger {
   return {
     debug: (m, meta) => {
-      if (process.env.JARVIS_LOG_LEVEL === 'debug') emit('debug', m, bindings, meta);
+      emit('debug', m, bindings, meta);
     },
     info: (m, meta) => emit('info', m, bindings, meta),
     warn: (m, meta) => emit('warn', m, bindings, meta),

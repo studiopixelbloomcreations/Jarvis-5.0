@@ -26,8 +26,13 @@ export default function LeftRail(props: Props): JSX.Element {
   const { status, selectedNode, neighbours } = props;
   const connectionLabel = useMemo(() => {
     if (!status) return 'connecting…';
-    return `${status.counts.notes} notes · ${props.edgeCount} connections`;
-  }, [status, props.edgeCount]);
+    // The graph is what is rendered; the status total is what is stored. Say both when a filter is
+    // narrowing the view, so the header never claims to show more than it does.
+    const total = status.counts.notes;
+    const shown = props.nodeCount;
+    const notes = shown === total ? `${shown} notes` : `${shown} of ${total} notes`;
+    return `${notes} · ${props.edgeCount} connections`;
+  }, [status, props.edgeCount, props.nodeCount]);
 
   return (
     <div className="left-rail">

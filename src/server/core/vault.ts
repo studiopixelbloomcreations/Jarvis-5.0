@@ -31,11 +31,9 @@ export class CredentialVault {
     this.file = path.join(env.dataDir, 'vault.json');
     this.key = env.vaultKey;
     this.data = this.load();
-    // Environment variables provide a development-only bootstrap path.
-    const boot: Array<[string, string, string]> = [
-      ['nvidia-nim-primary', 'NVIDIA NIM (env)', process.env.NVIDIA_NIM_API_KEY ?? ''],
-      ['google-gemini-primary', 'Google Gemini (env)', process.env.GOOGLE_GEMINI_API_KEY ?? '']
-    ];
+    // Development bootstrap keys are supplied by the central configuration
+    // (core/bootstrap.ts applies them); this module never reads the environment directly.
+    const boot: Array<[string, string, string]> = [];
     for (const [id, label, value] of boot) {
       if (value.trim() && !this.data.records[id]) this.set(id, label, value.trim());
     }

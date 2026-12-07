@@ -14,13 +14,13 @@ interface Connection {
   transport: 'stdio' | 'streamable-http';
 }
 
-const REGISTRY_URL = 'https://registry.modelcontextprotocol.io/v0/servers?limit=60';
+
 
 export interface DiscoveryResult {
   ok: boolean;
   source: string;
   fetchedAt: string;
-  entries: Array<{ name: string; description: string; publisher: string; url?: string; transport: string }>;
+  entries: Array<{ name: string; title?: string; description: string; publisher: string; version?: string; url?: string; endpoint?: string | null; transport: string; latest?: boolean }>;
   error?: string;
   cached: boolean;
 }
@@ -54,6 +54,18 @@ export class McpService {
       detail: s.risk_note ?? undefined,
       sourceUri: s.source_uri ?? undefined
     }));
+  }
+
+  /** Owner-initiated removal. Connects are dropped first so no live client outlives the row. */
+  async remove(id: string): Promise<{ ok: boolean; error?: string }> {
+    try {
+      await this.disconnect(id);
+    } catch {
+      /* the row is removed regardless */
+    }
+    const removed = this.db.removeMcpServer(id);
+    this.db.audit({ actor: 'user', action: removed ? 'MCP_SERVER_REMOVED' : 'MCP_SERVER_REMOVE_FAILED', capability: 'mcp.manage', target: id, decision: removed ? 'ALLOW' : 'DENY' });
+    return removed ? { ok: true } : { ok: false, error: `Unknown MCP server: ${id}` };
   }
 
   register(input: { name: string; transport: 'stdio' | 'streamable-http'; command?: string; args?: string[]; url?: string; publisher: string }): { id: string } {
@@ -96,7 +108,7 @@ export class McpService {
           args: row.args,
           cwd,
           stderr: 'pipe',
-          env: { PATH: process.env.PATH ?? '', HOME: path.join(this.env.dataDir, 'mcp-home'), NODE_ENV: process.env.NODE_ENV ?? 'production' }
+          env: { PATH: this.env.config.mcp.childPath, HOME: path.join(this.env.dataDir, 'mcp-home'), NODE_ENV: this.env.config.nodeEnv }
         });
         transport.stderr?.on('data', (d: Buffer) => {
           stderrTail.push(d.toString().slice(0, 200));
@@ -152,7 +164,7 @@ export class McpService {
     const conn = this.connections.get(serverId);
     if (!conn) return { ok: false, error: 'Server is not connected.' };
     try {
-      const res = await conn.client.callTool({ name: toolName, arguments: args }, undefined, { timeout: 30000 });
+      const res = await conn.client.callTool({ name: toolName, arguments: args }, undefined, { timeout: this.env.config.mcp.timeoutMs });
       this.db.audit({ actor: 'agent', action: 'MCP_TOOL_INVOKED', target: `${serverId}/${toolName}`, decision: 'ALLOW' });
       return {
         ok: true,
@@ -191,26 +203,39 @@ export class McpService {
     const cached = this.db.getSetting('mcp.discoveryCache');
     const cachedAt = this.db.getSetting('mcp.discoveryFetchedAt');
     try {
-      const res = await fetch(REGISTRY_URL, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
+      const res = await fetch(this.env.config.mcp.registryUrl, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(this.env.config.search.fetchTimeoutMs) });
       if (!res.ok) throw new Error(`Registry returned HTTP ${res.status}`);
       const json = (await res.json()) as {
-        servers?: Array<{ server?: { name?: string; description?: string; packages?: unknown[]; remotes?: unknown[] }; _meta?: Record<string, unknown> }>;
+        servers?: Array<{
+          server?: { name?: string; title?: string; description?: string; version?: string; packages?: unknown[]; remotes?: Array<{ type?: string; url?: string }> };
+          _meta?: Record<string, { isLatest?: boolean; status?: string } | undefined>;
+        }>;
       };
-      const entries = (json.servers ?? [])
-        .map((entry) => {
-          const server = entry.server ?? {};
-          const name = String(server.name ?? 'unknown');
-          const remotes = Array.isArray(server.remotes) ? server.remotes.length : 0;
-          const packages = Array.isArray(server.packages) ? server.packages.length : 0;
-          return {
-            name,
-            description: String(server.description ?? '').slice(0, 300),
-            publisher: name.split('/')[0] ?? 'unknown',
-            transport: remotes > 0 ? 'streamable-http' : packages > 0 ? 'stdio' : 'unknown'
-          };
-        })
-        .filter((e) => e.name !== 'unknown');
-      const result: DiscoveryResult = { ok: true, source: REGISTRY_URL, fetchedAt: new Date().toISOString(), entries, cached: false };
+      const byName = new Map<string, DiscoveryResult['entries'][number]>();
+      for (const entry of json.servers ?? []) {
+        const server = entry.server ?? {};
+        const name = String(server.name ?? '').trim();
+        if (!name) continue;
+        const official = entry._meta?.['io.modelcontextprotocol.registry/official'];
+        if (official?.status && official.status !== 'active') continue;
+        const remotes = Array.isArray(server.remotes) ? server.remotes : [];
+        const packages = Array.isArray(server.packages) ? server.packages : [];
+        const candidate = {
+          name,
+          title: String(server.title ?? '').slice(0, 200),
+          description: String(server.description ?? '').slice(0, 300),
+          publisher: name.split('/')[0] ?? 'unknown',
+          version: String(server.version ?? ''),
+          transport: remotes.length > 0 ? (remotes[0]?.type === 'sse' ? 'sse' : 'streamable-http') : packages.length > 0 ? 'stdio' : 'unknown',
+          endpoint: remotes[0]?.url ?? null,
+          latest: official?.isLatest === true
+        };
+        // The registry lists every published version; keep one row per server, preferring isLatest.
+        const existing = byName.get(name);
+        if (!existing || (candidate.latest && !existing.latest)) byName.set(name, candidate);
+      }
+      const entries = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+      const result: DiscoveryResult = { ok: true, source: this.env.config.mcp.registryUrl, fetchedAt: new Date().toISOString(), entries, cached: false };
       this.db.setSetting('mcp.discoveryCache', JSON.stringify(result));
       this.db.setSetting('mcp.discoveryFetchedAt', result.fetchedAt);
       return result;
@@ -224,7 +249,7 @@ export class McpService {
           /* fall through */
         }
       }
-      return { ok: false, source: REGISTRY_URL, fetchedAt: new Date().toISOString(), entries: [], cached: false, error: message };
+      return { ok: false, source: this.env.config.mcp.registryUrl, fetchedAt: new Date().toISOString(), entries: [], cached: false, error: message };
     }
   }
 }

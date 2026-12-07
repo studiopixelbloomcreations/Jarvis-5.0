@@ -11,7 +11,7 @@
     "dev": "tsx watch src/server/index.ts",
     "build:server": "tsc -p tsconfig.server.json",
     "build:web": "vite build",
-    "build": "npm run build:server && npm run build:web",
+    "build": "npm run typecheck && npm run build:server && npm run build:web",
     "start": "node dist/server/src/server/index.js",
     "serve": "node dist/server/src/server/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -24,7 +24,14 @@
     "sync:status": "bash scripts/sync.sh --from-hook",
     "backups": "node scripts/backup.mjs list",
     "doctor": "node scripts/doctor.mjs",
-    "prestart": "node scripts/doctor.mjs --fast"
+    "prestart": "node scripts/doctor.mjs --fast",
+    "config:check": "tsx scripts/config-check.ts",
+    "config:template": "tsx scripts/config-template.ts",
+    "verify:knowledge": "node scripts/verify-validation.mjs",
+    "verify:retrieval": "node scripts/verify-retrieval.mjs",
+    "verify:mcp": "node scripts/verify-mcp.mjs",
+    "verify:browser": "node scripts/e2e-browser.mjs",
+    "test-data": "python3 scripts/generate-test-data.py"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
