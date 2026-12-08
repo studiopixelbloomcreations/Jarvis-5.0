@@ -144,6 +144,23 @@ automatically and re-runs the gates. If it persists, re-index from the app (**LE
 
 `docs/GITHUB_SYNC.md` — set `GITHUB_TOKEN` or add the deploy key in `~/.ssh/jarvis_deploy.pub`.
 
+## `jarvis` fails immediately with `Unexpected token 'the' in expression or statement`
+
+A Windows PowerShell 5.1 encoding fault, not a logic fault: PS 5.1 reads `.ps1` files as ANSI unless they
+start with a UTF-8 byte-order mark, so a single non-ASCII character (an em dash, a curly quote) is decoded
+into mojibake and the string terminator appears to vanish.
+
+Both launcher scripts now ship with a BOM **and** are ASCII-only, and `tests/windows-scripts.test.ts`
+fails the build if either changes. If you hit it on an older checkout, fix the file in place without
+waiting for a pull:
+
+```powershell
+$p = ".\scripts\jarvis.ps1"
+(Get-Content $p -Raw -Encoding UTF8) -replace ([char]0x2014), '-' -replace ([char]0x2013), '-' |
+  Set-Content $p -Encoding UTF8
+jarvis
+```
+
 ## `jarvis` started the old codebase (this is the one to read first)
 
 `jarvis` now owns the whole lifecycle, and the wrappers (`scripts/jarvis.ps1` on Windows,

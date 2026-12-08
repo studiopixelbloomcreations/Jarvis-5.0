@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   J.A.R.V.I.S. 5.0 launcher: start, stop, restart, status, logs, open, token, build.
 
@@ -17,6 +17,7 @@
   jarvis5 logs          # last 60 log lines
   jarvis5 stop          # stop the background process
   jarvis5 restart
+  jarvis5 check         # show source/build fingerprints and whether the running process is current
   jarvis5 token         # print the owner token to pair a browser
 #>
 [CmdletBinding()]
@@ -107,7 +108,7 @@ function Invoke-Launcher {
   # All build/restart logic lives in scripts/jarvis.mjs: source-fingerprint change detection,
   # conditional verified build with rollback, old-instance shutdown and post-start verification.
   $launcherScript = Join-Path $Root 'scripts\jarvis.mjs'
-  if (-not (Test-Path $launcherScript)) { throw "Missing $launcherScript — the checkout is incomplete; pull again." }
+  if (-not (Test-Path $launcherScript)) { throw "Missing $launcherScript - the checkout is incomplete; pull again." }
   Push-Location $Root
   try {
     # Out-Host keeps the launcher's own output on the console instead of turning it into the
@@ -209,7 +210,7 @@ function Show-Help {
   Write-Host '  jarvis5             start, then open the browser'
   Write-Host '  jarvis-5.0          same command, spelled with the version'
   Write-Host '  jarvis 5.0          same (the version argument is ignored)'
-  Write-Host '  jarvis5 start|stop|restart|status|logs|open|token|build'
+  Write-Host '  jarvis5 start|stop|restart|status|check|logs|open|token|build'
   Write-Host ''
   Write-Host '  github.com/studiopixelbloomcreations/Jarvis-5.0'
   Write-Host ''

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Installs the version-explicit J.A.R.V.I.S. 5.0 commands and takes the generic
   "jarvis" name away from anything else on this machine.
