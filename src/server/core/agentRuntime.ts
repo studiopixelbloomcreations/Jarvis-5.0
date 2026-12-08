@@ -168,6 +168,83 @@ export async function executeAgent(
     };
   }
 
+  /**
+   * Asks the model for one JSON decision, and recovers from the single most common reasoning-model
+   * failure: it burns the whole completion budget on hidden reasoning and returns no answer text
+   * (`finish_reason=length`, `EMPTY_COMPLETION`). The original task JSON proves this is what broke a real
+   * task: the Backend Engineer hit it once at iteration 2 and the whole objective was abandoned as
+   * PARTIAL, even though the only thing needed was a bigger budget and a sharper instruction.
+   *
+   * Bounded on purpose: three escalating budgets, then an honest failure that names the cause.
+   */
+  const DECISION_BUDGETS = [1200, 2400, 4800];
+  const decide = async (prompt: string, iteration: number): Promise<unknown> => {
+    let lastError: Error | null = null;
+    let pendingFailureId: string | null = null;
+    for (let attempt = 0; attempt < DECISION_BUDGETS.length; attempt += 1) {
+      const budget = DECISION_BUDGETS[attempt];
+      const retryNote =
+        attempt === 0
+          ? ''
+          : '\n\nIMPORTANT: your previous reply was cut off by the completion budget before any answer text appeared. ' +
+            'Do not restate your reasoning. Reply with the single JSON object and nothing else, right now.';
+      try {
+        const result = await models.complete({
+          profileId: options.agent.profileId,
+          system: `${SYSTEM}\n\nYOUR ROLE - ${options.agent.name}:\n${options.agent.instructions}`,
+          messages: [{ role: 'user', content: prompt + retryNote }],
+          maxTokens: budget,
+          temperature: 0.2,
+          json: true,
+          reasoningEffort: attempt === 0 ? 'medium' : 'low'
+        });
+        modelUse = {
+          modelId: result.modelId,
+          profileId: options.agent.profileId,
+          latencyMs: Date.now() - started,
+          tokensIn: result.tokensIn,
+          tokensOut: result.tokensOut
+        };
+        const parsed = parseJsonLoose(result.text);
+        // Only now is the repair actually proven - not when it was merely attempted.
+        if (pendingFailureId) {
+          failures.annotate(pendingFailureId, {
+            repairResult: `Recovered: the same decision succeeded with maxTokens ${budget} (attempt ${attempt + 1}).`,
+            verification: 'The agent produced a valid JSON decision and continued the objective.',
+            resolved: true
+          });
+        }
+        return parsed;
+      } catch (err) {
+        const code = (err as { blockerCode?: string }).blockerCode;
+        lastError = err as Error;
+        const recoverable = code === 'EMPTY_COMPLETION' || code === 'TRUNCATED_COMPLETION';
+        if (!recoverable) throw err;
+        // Persist it, and persist the repair, so the failure register reflects what actually happened.
+        const record = failures.record({
+          taskId: options.taskId,
+          subagentId: options.agent.id,
+          category: 'MODEL_ERROR',
+          message: `${code}: ${(err as Error).message}`,
+          context: { iteration, attempt, budget, profileId: options.agent.profileId },
+          expected: 'a JSON decision with either a tool call or a final answer',
+          actual: 'the model returned no answer text'
+        });
+        const next = DECISION_BUDGETS[attempt + 1];
+        pendingFailureId = record.id;
+        failures.annotate(record.id, {
+          rootCause: 'The reasoning model exhausted its completion budget on hidden reasoning.',
+          repairAttempt: next
+            ? `Retried the same decision with maxTokens ${next} and reasoning effort low, instructing the model to answer without restating its reasoning.`
+            : 'Retried up to the maximum budget and still produced no answer text.'
+        });
+        logger.warn('agent decision recovered', { agent: options.agent.id, code, attempt, nextBudget: next ?? null });
+        if (!next) break;
+      }
+    }
+    throw lastError ?? new Error('EMPTY_COMPLETION: no decision was produced.');
+  };
+
   for (let iteration = 1; iteration <= maxIterations; iteration += 1) {
     const prompt = [
       options.ownerRequest ? `THE OWNER'S REQUEST, VERBATIM:\n${options.ownerRequest.slice(0, 2000)}` : '',
@@ -182,19 +259,10 @@ export async function executeAgent(
 
     let reply: { thought?: string; tool?: string; input?: unknown; final?: string };
     try {
-      const result = await models.complete({
-        profileId: options.agent.profileId,
-        system: `${SYSTEM}\n\nYOUR ROLE — ${options.agent.name}:\n${options.agent.instructions}`,
-        messages: [{ role: 'user', content: prompt }],
-        maxTokens: 1200,
-        temperature: 0.2,
-        json: true,
-        reasoningEffort: 'medium'
-      });
-      modelUse = { modelId: result.modelId, profileId: options.agent.profileId, latencyMs: Date.now() - started, tokensIn: result.tokensIn, tokensOut: result.tokensOut };
-      reply = parseJsonLoose(result.text) as typeof reply;
+      reply = (await decide(prompt, iteration)) as typeof reply;
     } catch (err) {
-      return failure(`The agent could not produce a decision: ${(err as Error).message}`, { error: (err as Error).message });
+      const message = (err as Error).message ?? 'unknown model failure';
+      return failure(`The agent could not produce a decision: ${message}`, { error: message });
     }
 
     if (!reply || typeof reply !== 'object') {

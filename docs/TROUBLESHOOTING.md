@@ -144,6 +144,23 @@ automatically and re-runs the gates. If it persists, re-index from the app (**LE
 
 `docs/GITHUB_SYNC.md` — set `GITHUB_TOKEN` or add the deploy key in `~/.ssh/jarvis_deploy.pub`.
 
+## The app is missing features that the code clearly has (no Evolution button, old graph)
+
+Almost always the browser, not the build. Until this fix the server sent `Cache-Control: public,
+max-age=3600` for `index.html` and every asset, so after a rebuild Chrome replayed the previous bundle
+for up to an hour. `/api/health` reported the new build the whole time, which made it look as if the
+rebuild had done nothing.
+
+Now: `index.html` and the SPA fallback are `no-store`; content-hashed files under `/assets` are
+`immutable`; the served document carries `<meta name="jarvis-build">`, and the app reloads itself once
+when `/api/health` reports a different build (that is what `useBuildWatch` does). Verify with:
+
+```powershell
+curl -sI http://127.0.0.1:4173/ | findstr /i cache     # must say no-store
+```
+
+If you are upgrading from a build older than this fix, press Ctrl+F5 once, by hand, and never again.
+
 ## `jarvis` prints `launcher crashed: ENOENT: mkdir 'C:\C:\Users\...%205.0.1\data\launcher'`
 
 Windows-only path bug that existed briefly in `scripts/jarvis.mjs`: the project root was derived from
