@@ -53,7 +53,7 @@ function layoutNodes(nodes: GraphNode[], edges: GraphEdge[], categories: string[
     const y = clusterCount === 1 ? 0 : 1 - (i / (clusterCount - 1)) * 2;
     const r = Math.sqrt(Math.max(0, 1 - y * y));
     const theta = golden * i;
-    const spread = 78 + forces.repel * 0.8;
+    const spread = 112 + forces.repel * 1.05;
     centers.set(cat, new THREE.Vector3(Math.cos(theta) * r * spread, y * spread * 0.62, Math.sin(theta) * r * spread));
   });
   const fallback = new THREE.Vector3(0, 0, 0);
@@ -61,11 +61,11 @@ function layoutNodes(nodes: GraphNode[], edges: GraphEdge[], categories: string[
 
   for (const node of nodes) {
     const center = centers.get(node.category) ?? fallback;
-    const jitter = 26 + rand() * 30;
+    const jitter = 36 + rand() * 40;
     const position = center
       .clone()
       .add(new THREE.Vector3((rand() - 0.5) * jitter * 2, (rand() - 0.5) * jitter * 1.5, (rand() - 0.5) * jitter * 2));
-    const radius = 1.8 + Math.min(6.2, Math.sqrt(node.degree + 1) * 1.5);
+    const radius = 1.7 + Math.min(5.2, Math.sqrt(node.degree + 1) * 1.3);
     byId.set(node.id, {
       node,
       position,
@@ -133,7 +133,8 @@ function makeGlowTexture(inner = 'rgba(255,255,255,0.95)', mid = 'rgba(255,255,2
   const ctx = canvas.getContext('2d')!;
   const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
   gradient.addColorStop(0, inner);
-  gradient.addColorStop(0.35, mid);
+  gradient.addColorStop(0.18, mid);
+  gradient.addColorStop(0.55, 'rgba(255,255,255,0.07)');
   gradient.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, size, size);
@@ -227,7 +228,7 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
      */
     // Only the hubs carry a bloom: fewer, larger points cost less fill and read closer to the
     // reference treatment than a halo on every leaf node.
-    const glowEntries = layout.filter((entry) => entry.node.degree >= 2);
+    const glowEntries = layout.filter((entry) => entry.node.degree >= 1);
     const glowGeometry = new THREE.BufferGeometry();
     const glowPositions = new Float32Array(Math.max(glowEntries.length, 1) * 3);
     const glowColors = new Float32Array(Math.max(glowEntries.length, 1) * 3);
@@ -239,14 +240,14 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
       glowColors[i * 3] = entry.color.r;
       glowColors[i * 3 + 1] = entry.color.g;
       glowColors[i * 3 + 2] = entry.color.b;
-      glowSizes[i] = entry.radius * (props.lowPower ? 3.2 : 9);
+      glowSizes[i] = entry.radius * (props.lowPower ? 5 : 11);
     });
     glowGeometry.setAttribute('position', new THREE.BufferAttribute(glowPositions, 3));
     glowGeometry.setAttribute('color', new THREE.BufferAttribute(glowColors, 3));
     glowGeometry.setAttribute('size', new THREE.BufferAttribute(glowSizes, 1));
     const glowTexture = makeGlowTexture();
     const glowMaterial = new THREE.ShaderMaterial({
-      uniforms: { map: { value: glowTexture }, uOpacity: { value: props.lowPower ? 0.2 : 0.26 } },
+      uniforms: { map: { value: glowTexture }, uOpacity: { value: props.lowPower ? 0.3 : 0.52 } },
       vertexShader: `
         attribute float size;
         varying vec3 vColor;
@@ -368,7 +369,7 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     const bounds = new THREE.Box3();
     layout.forEach((entry) => bounds.expandByPoint(entry.position));
     const size = bounds.getSize(new THREE.Vector3()).length() || 200;
-    cameraState.current.distance = Math.min(1200, Math.max(160, size * 0.95));
+    cameraState.current.distance = Math.min(1500, Math.max(200, size * 0.82));
 
     let frames = 0;
     let lastStat = performance.now();

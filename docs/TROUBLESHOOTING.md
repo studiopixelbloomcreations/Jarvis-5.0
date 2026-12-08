@@ -144,6 +144,39 @@ automatically and re-runs the gates. If it persists, re-index from the app (**LE
 
 `docs/GITHUB_SYNC.md` — set `GITHUB_TOKEN` or add the deploy key in `~/.ssh/jarvis_deploy.pub`.
 
+## `jarvis` started the old codebase (this is the one to read first)
+
+`jarvis` now owns the whole lifecycle, and the wrappers (`scripts/jarvis.ps1` on Windows,
+`scripts/jarvis.sh` elsewhere) only call it. Every start does all four steps:
+
+1. fingerprint the source tree (content hashes, not Git, not timestamps);
+2. rebuild when the fingerprint differs from the one stamped in `dist/build-info.json`, or an artifact is
+   missing — a failed build rolls back and **nothing is started**;
+3. stop the previous instance of *this project* (identified by the data directory it reports on
+   `/api/health`), leaving any unrelated process alone;
+4. start the new build and verify that `/api/health.build.fingerprint` equals the fingerprint just built.
+
+If step 4 does not match, the launcher prints `STARTED THE WRONG BUILD` and exits with code 3 instead of
+letting the browser talk to a stale process.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | running the current build |
+| 1 | build or configuration failure (previous artifacts restored, nothing started) |
+| 2 | the port is held by another program — nothing was killed |
+| 3 | started, but the answering process is not the build that was just produced |
+
+Diagnose without changing anything:
+
+```powershell
+jarvis status      # project, source fingerprint, built fingerprint, commit, what is serving, current?
+jarvis check       # same report, explicit "what would happen"
+jarvis build       # force a rebuild only (no start, no stop)
+```
+
+Because your puller already syncs the repo, `jarvis` needs no `git pull`: the pulled files change the
+fingerprint, and the next `jarvis` rebuilds and restarts automatically.
+
 ## `jarvis` rebuilt when nothing important changed, or refuses to start
 
 `node scripts/jarvis.mjs --check` prints the decision and the reason, without changing anything:

@@ -103,19 +103,21 @@ function Ensure-Node {
   }
 }
 
-function Ensure-Build {
-  if (Test-Path $ServerEntry) { return }
-  Write-Host 'First run: no build found, building (this takes a minute)...' -ForegroundColor Cyan
+function Invoke-Launcher {
+  # All build/restart logic lives in scripts/jarvis.mjs: source-fingerprint change detection,
+  # conditional verified build with rollback, old-instance shutdown and post-start verification.
+  $launcherScript = Join-Path $Root 'scripts\jarvis.mjs'
+  if (-not (Test-Path $launcherScript)) { throw "Missing $launcherScript — the checkout is incomplete; pull again." }
   Push-Location $Root
   try {
-    $npm = Get-Command npm -ErrorAction SilentlyContinue
-    if (-not $npm) { throw 'npm is not on PATH; cannot build. Reinstall Node.js with npm included.' }
-    & npm run build
-    if ($LASTEXITCODE -ne 0) { throw "npm run build failed (exit $LASTEXITCODE)." }
+    # Out-Host keeps the launcher's own output on the console instead of turning it into the
+    # function's return value: only the exit code comes back to the caller.
+    & node $launcherScript @Args | Out-Host
+    $code = $LASTEXITCODE
   } finally {
     Pop-Location
   }
-  if (-not (Test-Path $ServerEntry)) { throw "Build finished but $ServerEntry is missing." }
+  return [int]$code
 }
 
 function Ensure-LogDir {
@@ -142,57 +144,21 @@ function Show-Pairing {
 }
 
 function Start-Jarvis {
-  if (Test-Health) {
-    Write-Host 'Already running.' -ForegroundColor DarkGray
-    Show-Pairing
-    Open-Browser
+  Ensure-Node
+  # Never trust what is running: the launcher rebuilds if the source moved, stops any previous
+  # instance of THIS project, starts the current build and verifies that the process answering
+  # /api/health is that build.
+  $code = Invoke-Launcher '--background'
+  if ($code -eq 2) {
+    Write-Host 'The port is held by another program. Nothing was killed. Set JARVIS_PORT and retry.' -ForegroundColor Yellow
     return
   }
-  Ensure-Node
-  Ensure-Build
-  Ensure-LogDir
-
-  $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-  $outLog = Join-Path $LogDir "server-$stamp.log"
-  $errLog = Join-Path $LogDir "server-$stamp.err.log"
-
-  Write-Host ("Starting J.A.R.V.I.S. 5.0 on port {0}..." -f $Port) -ForegroundColor Cyan
-  $isWindowsHost = $true
-  if ($PSVersionTable.PSEdition -eq 'Core' -and $PSVersionTable.Platform) {
-    $isWindowsHost = ($PSVersionTable.Platform -eq 'Win32NT')
+  if ($code -ne 0) {
+    Write-Host ("Launcher failed (exit {0}). Nothing was started from a stale build." -f $code) -ForegroundColor Red
+    return
   }
-  $spArgs = @{
-    FilePath               = 'node'
-    ArgumentList           = @('dist/server/src/server/index.js')
-    WorkingDirectory       = $Root
-    RedirectStandardOutput = $outLog
-    RedirectStandardError  = $errLog
-    PassThru               = $true
-  }
-  if ($isWindowsHost) { $spArgs['WindowStyle'] = 'Hidden' }
-  $proc = Start-Process @spArgs
-
-  Set-Content -Path $PidFile -Value $proc.Id -Encoding ASCII
-
-  $deadline = (Get-Date).AddSeconds(60)
-  while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Milliseconds 400
-    if ($proc.HasExited) {
-      Write-Host ('The server exited immediately (code {0}). Last log lines:' -f $proc.ExitCode) -ForegroundColor Red
-      if (Test-Path $outLog) { Get-Content $outLog -Tail 20 }
-      if (Test-Path $errLog) { Get-Content $errLog -Tail 20 }
-      throw 'Start failed. Fix the error above, or run "npm run doctor" for a diagnosis.'
-    }
-    if (Test-Health) {
-      Write-Host ("Started (pid {0}). Logs: {1}" -f $proc.Id, $outLog) -ForegroundColor DarkGray
-      Show-Pairing
-      Open-Browser
-      return
-    }
-  }
-  Write-Host 'The process started but /api/health did not answer within 60 seconds.' -ForegroundColor Red
-  if (Test-Path $outLog) { Get-Content $outLog -Tail 20 }
-  throw 'Start timed out.'
+  Show-Pairing
+  Open-Browser
 }
 
 function Stop-Jarvis {
@@ -257,17 +223,15 @@ switch ($Command) {
   'start'   { Start-Jarvis }
   'run'     { Start-Jarvis }
   'up'      { Start-Jarvis }
-  'stop'    { Stop-Jarvis }
-  'down'    { Stop-Jarvis }
-  'restart' { Stop-Jarvis; Start-Sleep -Seconds 1; Start-Jarvis }
-  'status'  { Show-Status }
+  'stop'    { [void](Invoke-Launcher '--stop') }
+  'down'    { [void](Invoke-Launcher '--stop') }
+  'restart' { [void](Invoke-Launcher '--background' '--restart') }
+  'status'  { [void](Invoke-Launcher '--status') }
+  'check'   { [void](Invoke-Launcher '--check') }
   'logs'    { Show-Logs }
   'open'    { if (Test-Health) { Open-Browser; Write-Host ("Opened {0}" -f $BaseUrl) } else { Write-Host 'Not running. Use: jarvis' -ForegroundColor Yellow } }
   'token'   { $t = Get-OwnerToken; if ($t) { Write-Host $t } else { Write-Host 'No token yet; start the app once so it can generate data\token.txt.' -ForegroundColor Yellow } }
-  'build'   {
-    Push-Location $Root
-    try { & npm run build } finally { Pop-Location }
-  }
+  'build'   { [void](Invoke-Launcher '--build-only' '--force') }
   'help'    { Show-Help }
   '-h'      { Show-Help }
   '--help'  { Show-Help }

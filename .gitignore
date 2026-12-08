@@ -11,3 +11,4 @@ coverage/
 # Reproducible audit dumps (large); the summary style-diff.json stays tracked
 docs/screenshots/graph-restyle/style-before.json
 docs/screenshots/graph-restyle/style-after.json
+dist/build-info.json

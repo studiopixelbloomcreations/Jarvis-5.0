@@ -135,7 +135,11 @@ the 116-node instanced mesh, unchanged by this work.
 | Conditional rebuild | Editing `src/` → `source fingerprint … changed` → `build ok: tsc=0 vite=0, artifacts present` |
 | Verified build + rollback | Introducing a TS error → `build failed (tsc=2, vite=1) …; rolled back to data/launcher/artifacts/…`, running server untouched |
 | Duplicate shutdown is project-scoped | A foreign process on the port → `port 4299 is held by a process that is not this project (dataDir=/tmp); refusing to kill it` |
-| Idempotent | Second run → `fingerprint … unchanged — no rebuild` + `already running on port 4173 (this project); reusing it` |
+| Always the current build | Every start stops the previous instance and starts the stamped build; a pulled source tree therefore can never leave the old process answering the browser |
+| Post-start proof | After start the launcher compares `/api/health.build.fingerprint` with the fingerprint it just built; a mismatch prints `STARTED THE WRONG BUILD` and exits 3 |
+| Wrappers delegate | `scripts/jarvis.ps1` and `scripts/jarvis.sh` no longer build or spawn on their own: `start/stop/restart/status/check/build` all call `scripts/jarvis.mjs` |
+| Cross-platform | PID discovery via `netstat` (Windows) or `ss`/`lsof`; build via the project's own `tsc`/`vite` with `process.execPath` — no `npx`, no shell |
+| Exit codes | 0 current · 1 build failure (rolled back, nothing started) · 2 port held by another program · 3 wrong build answered |
 
 ---
 

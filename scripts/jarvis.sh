@@ -36,11 +36,10 @@ brain_line() {
     echo "brain: status unavailable"
 }
 
-ensure_build() {
-  if [ -f "$ENTRY" ]; then return 0; fi
-  echo "First run: no build found, building (this takes a minute)..."
-  ( cd "$ROOT" && npm run build ) || { echo "npm run build failed." >&2; exit 1; }
-  [ -f "$ENTRY" ] || { echo "Build finished but $ENTRY is missing." >&2; exit 1; }
+# Build-if-stale, old-instance shutdown and the post-start verification all live in
+# scripts/jarvis.mjs, so this wrapper and the Windows one cannot drift apart.
+launcher() {
+  ( cd "$ROOT" && node scripts/jarvis.mjs "$@" )
 }
 
 open_browser() {
@@ -67,13 +66,23 @@ pairing() {
 }
 
 start_jarvis() {
+  # Always: rebuild if the source moved, stop the previous instance, start the current build.
+  if ! launcher --background; then
+    echo "The launcher refused to start (see the message above)." >&2
+    return 1
+  fi
+  pairing
+  open_browser
+  return 0
+}
+
+start_jarvis_direct() {
   if healthy; then
     echo "Already running."
     pairing
     open_browser
     return 0
   fi
-  ensure_build
   mkdir -p "$LOG_DIR"
   local stamp out err
   stamp="$(date +%Y%m%d-%H%M%S)"
@@ -138,13 +147,13 @@ show_logs() {
 case "${1:-start}" in
   5|5.0|5.0.1) start_jarvis ;;
   start|run|up) start_jarvis ;;
-  stop|down) stop_jarvis ;;
-  restart) stop_jarvis; sleep 1; start_jarvis ;;
-  status) status_jarvis ;;
+  stop|down) launcher --stop ;;
+  restart) launcher --background --restart ;;
+  status) launcher --status ;;
   logs) show_logs ;;
   open) if healthy; then open_browser; echo "Opened $BASE"; else echo "Not running. Use: jarvis"; fi ;;
   token) owner_token; echo ;;
-  build) ( cd "$ROOT" && npm run build ) ;;
+  build) launcher --build-only --force ;;
   help|-h|--help)
     echo "J.A.R.V.I.S. 5.0 launcher"
     echo "  jarvis              start, then open the browser"

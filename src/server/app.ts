@@ -103,15 +103,27 @@ export function createApp(services: Services): express.Express {
     });
   });
 
-  // The identity block lets the launcher tell this project's instance from an unrelated process
-  // holding the same port. It contains no secrets: app name, data directory, pid, build version.
+  /*
+   * The identity block lets the launcher tell this project's instance from an unrelated process on the
+   * same port, and — more importantly — prove that the process answering the browser is the build that
+   * was just produced. `build` is read from dist/build-info.json, which the launcher stamps after a
+   * verified build. No secrets: app name, data directory, pid, version, fingerprint, commit.
+   */
   app.get('/api/health', (_req, res) => {
+    let build: unknown = null;
+    try {
+      build = JSON.parse(fs.readFileSync(path.join(services.env.webDist, '..', 'build-info.json'), 'utf8')) as unknown;
+    } catch {
+      build = null;
+    }
     res.json({
       ok: true,
       app: 'j.a.r.v.i.s',
       version: services.env.appVersion,
       pid: process.pid,
       dataDir: services.env.dataDir,
+      build,
+      voice: services.voice.status().state,
       startedAt: new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString(),
       time: new Date().toISOString()
     });

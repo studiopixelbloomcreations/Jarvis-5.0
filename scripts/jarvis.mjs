@@ -1,41 +1,64 @@
 #!/usr/bin/env node
 /**
- * `jarvis` — the one-command launcher.
+ * `jarvis` — the one command that owns the lifecycle.
  *
- * What makes it different from `npm start`:
- *  1. Change detection is a *source fingerprint*, not Git. Content hashes of the source tree
- *     (src/, scripts/, configs, package.json, tsconfigs, vite config) are combined into one digest.
- *     Editing a note, a database file, a log or data/ never changes the fingerprint, so those can
- *     never trigger a rebuild. A dirty working tree with untouched sources does not rebuild either.
- *  2. Rebuild is conditional and verified: it only runs when the fingerprint moved, and the result is
- *     accepted only if tsc and vite both exit 0 AND their artifacts exist and are newer than the
- *     fingerprint. A failed build rolls back to the previous artifact set and refuses to start.
- *  3. Duplicate instances are scoped to this project: only a listener whose health probe answers with
- *     this project's app identity and data directory is stopped. An unrelated Node or Python process
- *     holding the port is reported, never killed.
- *  4. Idempotent: running it twice in a row starts nothing new the second time.
+ * Guarantee this file exists to provide: **the app you get is always the app in the source tree.**
  *
- * Usage:
- *   node scripts/jarvis.mjs            # launch (rebuild only if the fingerprint changed)
- *   node scripts/jarvis.mjs --check    # report state, change nothing
- *   node scripts/jarvis.mjs --force    # rebuild regardless
- *   node scripts/jarvis.mjs --stop     # stop this project's instance
+ *  1. Fingerprint the source (content hashes, not Git, not timestamps). Notes, databases, logs and
+ *     data/ can never trigger — or mask — a rebuild.
+ *  2. If the fingerprint differs from the one baked into `dist/build-info.json`, or an artifact is
+ *     missing, rebuild. A failed build rolls back to the previous artifact set and refuses to start.
+ *  3. Stop any *previous instance of this project* (matched by the data directory it reports), then
+ *     start the freshly built one. An unrelated process on the port is reported, never killed.
+ *  4. After starting, verify `/api/health` reports the fingerprint that was just built. If it does
+ *     not, the old process is still answering — say so loudly instead of pretending.
+ *
+ * Usage
+ *   jarvis                  start in the foreground (rebuild/restart as needed)
+ *   jarvis --background     start detached, wait for health, print the summary and exit
+ *   jarvis --restart        force a restart even if the running build already matches
+ *   jarvis --force          rebuild even if the fingerprint matches
+ *   jarvis --check          report what would happen; change nothing
+ *   jarvis --stop           stop this project's instance
+ *   jarvis --status         running instance, its build, and whether it is current
+ *
+ * Exit codes: 0 ok · 1 build/config failure · 2 port held by another program · 3 started but the
+ * wrong build answered.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import net from 'node:net';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const IS_WINDOWS = process.platform === 'win32';
 const STATE_DIR = path.join(ROOT, 'data', 'launcher');
 const STATE_FILE = path.join(STATE_DIR, 'state.json');
 const BACKUP_DIR = path.join(STATE_DIR, 'artifacts');
-const PORT = Number(process.env.JARVIS_PORT || 4173);
-const HOST = process.env.JARVIS_HOST || '0.0.0.0';
+const BUILD_INFO = path.join(ROOT, 'dist', 'build-info.json');
+const PID_FILE = path.join(ROOT, 'data', 'jarvis.pid');
+const LOG_DIR = path.join(ROOT, 'data', 'logs');
+const SERVER_ENTRY = path.join(ROOT, 'dist', 'server', 'src', 'server', 'index.js');
+const WEB_ENTRY = path.join(ROOT, 'dist', 'web', 'index.html');
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
+
+/** Configuration comes from .env / the environment, exactly as the server reads it. */
+const readEnvFile = () => {
+  const out = {};
+  const file = path.join(ROOT, '.env');
+  if (!fs.existsSync(file)) return out;
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const match = /^\s*([A-Z0-9_]+)\s*=\s*(.*)$/.exec(line);
+    if (match) out[match[1]] = match[2].replace(/^["']|["']$/g, '').trim();
+  }
+  return out;
+};
+const ENV_FILE = readEnvFile();
+const PORT = Number(process.env.JARVIS_PORT || ENV_FILE.JARVIS_PORT || 4173);
+const HOST = process.env.JARVIS_HOST || ENV_FILE.JARVIS_HOST || '0.0.0.0';
 
 const FINGERPRINT_INCLUDE = [
   'src',
@@ -67,6 +90,7 @@ const FINGERPRINT_EXCLUDE = [
 ];
 
 const ensureDir = (dir) => fs.mkdirSync(dir, { recursive: true });
+const rel = (p) => path.relative(ROOT, p).split(path.sep).join('/');
 
 const walk = (target, files = []) => {
   if (!fs.existsSync(target)) return files;
@@ -74,7 +98,7 @@ const walk = (target, files = []) => {
   if (stat.isDirectory()) {
     for (const entry of fs.readdirSync(target)) walk(path.join(target, entry), files);
   } else {
-    files.push(path.relative(ROOT, target).split(path.sep).join('/'));
+    files.push(rel(target));
   }
   return files;
 };
@@ -82,18 +106,39 @@ const walk = (target, files = []) => {
 export function fingerprint() {
   const files = [];
   for (const entry of FINGERPRINT_INCLUDE) files.push(...walk(path.join(ROOT, entry)));
-  const relevant = files
-    .filter((rel) => !FINGERPRINT_EXCLUDE.some((re) => re.test(rel)))
-    .sort();
+  const relevant = files.filter((file) => !FINGERPRINT_EXCLUDE.some((re) => re.test(file))).sort();
   const hash = crypto.createHash('sha256');
-  for (const rel of relevant) {
-    hash.update(rel);
+  for (const file of relevant) {
+    hash.update(file);
     hash.update('\0');
-    hash.update(fs.readFileSync(path.join(ROOT, rel)));
+    hash.update(fs.readFileSync(path.join(ROOT, file)));
     hash.update('\0');
   }
   return { digest: hash.digest('hex').slice(0, 32), files: relevant.length };
 }
+
+const gitCommit = () => {
+  const out = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8' });
+  return out.status === 0 ? out.stdout.trim() : null;
+};
+
+const gitRef = () => {
+  const out = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: ROOT, encoding: 'utf8' });
+  return out.status === 0 ? out.stdout.trim() : null;
+};
+
+const readBuildInfo = () => {
+  try {
+    return JSON.parse(fs.readFileSync(BUILD_INFO, 'utf8'));
+  } catch {
+    return null;
+  }
+};
+
+const writeBuildInfo = (info) => {
+  ensureDir(path.dirname(BUILD_INFO));
+  fs.writeFileSync(BUILD_INFO, JSON.stringify(info, null, 2));
+};
 
 const readState = () => {
   try {
@@ -108,21 +153,16 @@ const writeState = (state) => {
   fs.writeFileSync(STATE_FILE, JSON.stringify({ ...state, at: new Date().toISOString() }, null, 2));
 };
 
-const artifactsPresent = () => {
-  const server = path.join(ROOT, 'dist', 'server', 'src', 'server', 'index.js');
-  const web = path.join(ROOT, 'dist', 'web', 'index.html');
-  return [server, web].map((p) => ({ path: p, exists: fs.existsSync(p), mtime: fs.existsSync(p) ? fs.statSync(p).mtimeMs : 0 }));
-};
+const artifactsPresent = () =>
+  [SERVER_ENTRY, WEB_ENTRY].map((p) => ({ path: p, exists: fs.existsSync(p), mtime: fs.existsSync(p) ? fs.statSync(p).mtimeMs : 0 }));
 
 const backupArtifacts = () => {
   ensureDir(BACKUP_DIR);
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const target = path.join(BACKUP_DIR, stamp);
+  const target = path.join(BACKUP_DIR, new Date().toISOString().replace(/[:.]/g, '-'));
   ensureDir(target);
   for (const dir of ['dist/server', 'dist/web']) {
     const from = path.join(ROOT, dir);
-    if (!fs.existsSync(from)) continue;
-    fs.cpSync(from, path.join(target, dir), { recursive: true });
+    if (fs.existsSync(from)) fs.cpSync(from, path.join(target, dir), { recursive: true });
   }
   return target;
 };
@@ -134,6 +174,36 @@ const restoreArtifacts = (from) => {
     fs.rmSync(path.join(ROOT, dir), { recursive: true, force: true });
     fs.cpSync(src, path.join(ROOT, dir), { recursive: true });
   }
+};
+
+/** Runs a project-local CLI with the current node binary — no shell, no `npx`, works on Windows. */
+const runLocal = (relativeScript, cliArgs) => {
+  const script = path.join(ROOT, 'node_modules', ...relativeScript.split('/'));
+  if (!fs.existsSync(script)) return { status: 1, stdout: '', stderr: `missing ${rel(script)} — run: npm install` };
+  const out = spawnSync(process.execPath, [script, ...cliArgs], { cwd: ROOT, encoding: 'utf8' });
+  return { status: out.status ?? 1, stdout: out.stdout ?? '', stderr: out.stderr ?? '' };
+};
+
+const build = () => {
+  const startedAt = new Date().toISOString();
+  if (!fs.existsSync(path.join(ROOT, 'node_modules'))) {
+    return { ok: false, startedAt, exitCodes: {}, artifacts: [], backup: null, detail: 'node_modules is missing — run: npm install' };
+  }
+  const previous = backupArtifacts();
+  const tsc = runLocal('typescript/bin/tsc', ['-p', 'tsconfig.server.json']);
+  const vite = tsc.status === 0 ? runLocal('vite/bin/vite.js', ['build']) : { status: 1, stdout: '', stderr: 'skipped: tsc failed' };
+  const artifacts = artifactsPresent();
+  const ok = tsc.status === 0 && vite.status === 0 && artifacts.every((a) => a.exists);
+  return {
+    ok,
+    startedAt,
+    exitCodes: { tsc: tsc.status, vite: vite.status },
+    artifacts,
+    backup: previous,
+    detail: ok
+      ? 'build verified'
+      : `build failed (tsc=${tsc.status}, vite=${vite.status}) ${(tsc.stderr || vite.stderr || '').split('\n').slice(0, 4).join(' ').slice(0, 400)}`
+  };
 };
 
 const probeHealth = async (port, timeoutMs = 1500) => {
@@ -150,25 +220,9 @@ const probeHealth = async (port, timeoutMs = 1500) => {
   }
 };
 
-const probeStatus = async (port) => {
-  try {
-    const token = fs.existsSync(path.join(ROOT, 'data', 'token.txt')) ? fs.readFileSync(path.join(ROOT, 'data', 'token.txt'), 'utf8').trim() : '';
-    const res = await fetch(`http://127.0.0.1:${port}/api/status`, { headers: { authorization: `Bearer ${token}` } });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  }
-};
-
-/**
- * Identifies the listener on our port. A duplicate is only ours when the health payload names this
- * project's app and the status payload names this project's data directory.
- */
-/** TCP-level presence check: a port can be held by a process that never answers HTTP. */
-const portOpen = (port, timeoutMs = 800) =>
+const portOpen = (port, host = '127.0.0.1', timeoutMs = 800) =>
   new Promise((resolve) => {
-    const socket = net.connect({ port, host: '127.0.0.1' });
+    const socket = net.connect({ port, host });
     const done = (open) => {
       socket.destroy();
       resolve(open);
@@ -179,167 +233,319 @@ const portOpen = (port, timeoutMs = 800) =>
     socket.once('error', () => done(false));
   });
 
+/** Finds the pid listening on a port on Windows, macOS and Linux. */
+const findListenerPid = (port) => {
+  if (IS_WINDOWS) {
+    const out = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8' });
+    for (const line of (out.stdout || '').split(/\r?\n/)) {
+      if (!line.includes(`:${port}`) || !/LISTENING/i.test(line)) continue;
+      const parts = line.trim().split(/\s+/);
+      const pid = Number(parts[parts.length - 1]);
+      if (Number.isFinite(pid)) return pid;
+    }
+    return null;
+  }
+  const ss = spawnSync('sh', ['-c', `ss -lntp 2>/dev/null | grep ':${port} ' || true`], { encoding: 'utf8' });
+  const fromSs = /pid=(\d+)/.exec(ss.stdout || '');
+  if (fromSs) return Number(fromSs[1]);
+  const lsof = spawnSync('sh', ['-c', `lsof -ti tcp:${port} 2>/dev/null | head -1 || true`], { encoding: 'utf8' });
+  const fromLsof = /^(\d+)/m.exec(lsof.stdout || '');
+  return fromLsof ? Number(fromLsof[1]) : null;
+};
+
+const killPid = (pid, force = false) => {
+  try {
+    if (IS_WINDOWS) {
+      spawnSync('taskkill', ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], { encoding: 'utf8' });
+    } else {
+      process.kill(pid, force ? 'SIGKILL' : 'SIGTERM');
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const readPidFile = () => {
+  try {
+    const pid = Number(fs.readFileSync(PID_FILE, 'utf8').trim());
+    return Number.isFinite(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Who is on our port? “Ours” means: the health payload names this app AND reports this project's
+ * data directory. Anything else is somebody else's program and is left alone.
+ */
 const identifyListener = async () => {
   const health = await probeHealth(PORT);
+  const pid = health?.pid ?? findListenerPid(PORT) ?? null;
   if (!health) {
     const occupied = await portOpen(PORT);
     return occupied
-      ? { listening: true, responsive: false, sameProject: false, dataDir: null, pid: findListenerPid(PORT), health: null }
+      ? { listening: true, responsive: false, sameProject: false, pid, health: null, build: null }
       : { listening: false };
   }
-  const expectedDataDir = path.join(ROOT, 'data');
-  const dataDir = health.dataDir ?? null;
-  // Ours only when the health payload names this app AND this project's data directory.
-  const sameProject = health.app === 'j.a.r.v.i.s' && dataDir !== null && path.resolve(dataDir) === expectedDataDir;
-  return { listening: true, health, dataDir, sameProject, pid: health.pid ?? null };
+  const expected = path.resolve(path.join(ROOT, 'data'));
+  const sameProject = health.app === 'j.a.r.v.i.s' && health.dataDir && path.resolve(health.dataDir) === expected;
+  return { listening: true, responsive: true, sameProject, pid, health, build: health.build ?? null };
 };
 
-const findListenerPid = (port) => {
-  const out = spawnSync('sh', ['-c', `ss -lntp 2>/dev/null | grep ':${port} ' || lsof -ti tcp:${port} 2>/dev/null`], { encoding: 'utf8' });
-  const text = out.stdout || '';
-  const pidMatch = /pid=(\d+)/.exec(text);
-  if (pidMatch) return Number(pidMatch[1]);
-  const loose = /^(\d+)$/m.exec(text.trim());
-  return loose ? Number(loose[1]) : null;
-};
-
-const stopProjectInstance = async ({ dryRun = false } = {}) => {
+const stopProjectInstance = async ({ quiet = false } = {}) => {
   const listener = await identifyListener();
-  if (!listener.listening) return { stopped: false, reason: 'nothing is listening' };
+  const pidFromFile = readPidFile();
+
+  if (!listener.listening) {
+    if (pidFromFile && !isAlive(pidFromFile)) fs.rmSync(PID_FILE, { force: true });
+    return { stopped: false, reason: 'nothing is listening' };
+  }
   if (!listener.sameProject) {
     return {
       stopped: false,
-      reason: `port ${PORT} is held by a process that is not this project (dataDir=${listener.dataDir ?? 'unknown'}); refusing to kill it`
+      foreign: true,
+      reason: listener.responsive
+        ? `port ${PORT} is held by another program (it reports dataDir=${listener.health?.dataDir ?? 'unknown'}); refusing to kill it`
+        : `port ${PORT} is held by a process that does not answer /api/health (pid ${listener.pid ?? 'unknown'}); not this project, nothing killed`
     };
   }
-  const pid = listener.pid ?? findListenerPid(PORT);
-  if (!pid) return { stopped: false, reason: 'the listener is this project but its pid could not be read; stop it manually' };
-  if (dryRun) return { stopped: false, reason: `would stop pid ${pid}`, pid };
-  try {
-    process.kill(pid, 'SIGTERM');
-  } catch (err) {
-    return { stopped: false, reason: `could not signal pid ${pid}: ${err.message}` };
+  const pid = listener.pid;
+  if (!pid) return { stopped: false, reason: 'this project is running but its pid could not be read; stop it manually' };
+  if (!quiet) {
+    const served = listener.build?.fingerprint ? `build ${listener.build.fingerprint.slice(0, 12)}` : 'an older build (no build stamp)';
+    console.log(`stopping the running instance — pid ${pid}, ${served}`);
   }
-  for (let i = 0; i < 40; i += 1) {
+  killPid(pid, false);
+  for (let i = 0; i < 60; i += 1) {
     await new Promise((r) => setTimeout(r, 250));
-    if (!(await probeHealth(PORT, 400))) return { stopped: true, pid, reason: `stopped pid ${pid}` };
+    if (!(await probeHealth(PORT, 400)) && !(await portOpen(PORT))) {
+      fs.rmSync(PID_FILE, { force: true });
+      return { stopped: true, pid, reason: `stopped pid ${pid}` };
+    }
   }
-  try {
-    process.kill(pid, 'SIGKILL');
-  } catch {
-    /* already gone */
-  }
+  killPid(pid, true);
+  await new Promise((r) => setTimeout(r, 400));
+  fs.rmSync(PID_FILE, { force: true });
   return { stopped: true, pid, reason: `forced stop of pid ${pid}` };
 };
 
-const build = () => {
-  ensureDir(STATE_DIR);
-  const startedAt = new Date().toISOString();
-  const previous = backupArtifacts();
-  const tsc = spawnSync('npx', ['tsc', '-p', 'tsconfig.server.json'], { cwd: ROOT, encoding: 'utf8' });
-  const vite = tsc.status === 0 ? spawnSync('npx', ['vite', 'build'], { cwd: ROOT, encoding: 'utf8' }) : { status: 1, stderr: 'skipped: tsc failed', stdout: '' };
-  const artifacts = artifactsPresent();
-  const okBuild = tsc.status === 0 && vite.status === 0 && artifacts.every((a) => a.exists);
-  return {
-    ok: okBuild,
-    startedAt,
-    exitCodes: { tsc: tsc.status, vite: vite.status },
-    artifacts,
-    backup: previous,
-    detail: okBuild ? 'build verified' : `build failed (tsc=${tsc.status}, vite=${vite.status}) ${(tsc.stderr || vite.stderr || '').slice(0, 400)}`
-  };
+const isAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
-const launch = async () => {
+const waitForHealth = async ({ timeoutMs = 90_000, expectedFingerprint = null } = {}) => {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    const health = await probeHealth(PORT, 1200);
+    if (health) {
+      last = health;
+      if (!expectedFingerprint || health.build?.fingerprint === expectedFingerprint) return health;
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return last;
+};
+
+const plan = async () => {
   const current = fingerprint();
   const state = readState();
-  const changed = state.fingerprint !== current.digest;
+  const stamped = readBuildInfo();
   const artifacts = artifactsPresent();
-  const missingArtifacts = artifacts.filter((a) => !a.exists);
-  // A stale artifact is one written *before* the build that was supposed to produce it (1s tolerance
-  // for filesystem timestamp granularity).
-  const staleArtifact = artifacts.some((a) => a.exists && state.builtAt && a.mtime < new Date(state.builtAt).getTime() - 1000);
-
-  const needBuild = flag('--force') || changed || missingArtifacts.length > 0 || staleArtifact;
-  const summary = {
-    fingerprint: current.digest,
-    files: current.files,
-    changed,
-    previousFingerprint: state.fingerprint,
+  const missing = artifacts.filter((a) => !a.exists);
+  const staleVsInfo = stamped && stamped.fingerprint !== current.digest;
+  const needBuild = flag('--force') || !stamped || staleVsInfo || missing.length > 0;
+  const listener = await identifyListener();
+  const runningIsCurrent = Boolean(listener.listening && listener.build?.fingerprint === current.digest);
+  return {
+    current,
+    state,
+    stamped,
+    artifacts,
+    missing,
     needBuild,
     reasons: [
       flag('--force') ? 'forced' : null,
-      changed ? 'source fingerprint changed' : null,
-      missingArtifacts.length ? `missing artifacts: ${missingArtifacts.map((m) => m.path).join(', ')}` : null,
-      staleArtifact ? 'artifacts older than the last build' : null
-    ].filter(Boolean)
+      !stamped ? 'no build stamp (dist was never produced by this launcher)' : null,
+      staleVsInfo ? `source changed since the last build (source ${current.digest.slice(0, 12)} vs build ${stamped?.fingerprint?.slice(0, 12)})` : null,
+      missing.length ? `missing artifacts: ${missing.map((m) => rel(m.path)).join(', ')}` : null
+    ].filter(Boolean),
+    listener,
+    runningIsCurrent
   };
+};
 
-  if (flag('--check')) {
-    console.log(JSON.stringify({ mode: 'check', ...summary, listener: await identifyListener() }, null, 2));
-    return 0;
+const printStatus = (p) => {
+  const line = (label, value) => console.log(`  ${label.padEnd(22)} ${value}`);
+  console.log('\nJ.A.R.V.I.S. launcher status\n');
+  line('project', ROOT);
+  line('source fingerprint', `${p.current.digest.slice(0, 16)}… (${p.current.files} files)`);
+  line('built fingerprint', p.stamped ? `${String(p.stamped.fingerprint).slice(0, 16)}… at ${p.stamped.builtAt}` : 'none (never built by this launcher)');
+  line('build commit', p.stamped?.commit ?? 'unknown');
+  line('rebuild needed', p.needBuild ? `yes — ${p.reasons.join('; ')}` : 'no');
+  line('port', `${PORT}`);
+  if (!p.listener.listening) line('listener', 'nothing is listening');
+  else if (!p.listener.sameProject) line('listener', `another program (pid ${p.listener.pid}) — will not be touched`);
+  else {
+    line('listener', `this project, pid ${p.listener.pid}`);
+    line('serving build', p.listener.build?.fingerprint ? `${String(p.listener.build.fingerprint).slice(0, 16)}…` : 'no build stamp (pre-launcher build)');
+    line('serving current code', p.runningIsCurrent ? 'yes' : 'NO — restart needed');
   }
+  console.log('');
+};
 
-  if (flag('--stop')) {
-    const result = await stopProjectInstance({ dryRun: false });
-    console.log(result.stopped ? `stopped: ${result.reason}` : `nothing stopped: ${result.reason}`);
-    return result.stopped ? 0 : 1;
+const startServer = ({ background }) => {
+  ensureDir(LOG_DIR);
+  const logFile = path.join(LOG_DIR, `jarvis-${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
+  if (background) {
+    const out = fs.openSync(logFile, 'a');
+    const child = spawn(process.execPath, [SERVER_ENTRY], {
+      cwd: ROOT,
+      detached: true,
+      stdio: ['ignore', out, out],
+      env: { ...process.env, JARVIS_PORT: String(PORT), JARVIS_HOST: HOST }
+    });
+    child.unref();
+    fs.writeFileSync(PID_FILE, String(child.pid));
+    return { child, pid: child.pid, logFile, detached: true };
   }
-
-  let buildResult = null;
-  if (needBuild) {
-    console.log(`source fingerprint ${current.digest} (${current.files} files) — ${summary.reasons.join('; ')}`);
-    console.log('building…');
-    buildResult = build();
-    if (!buildResult.ok) {
-      if (fs.existsSync(buildResult.backup)) {
-        restoreArtifacts(buildResult.backup);
-        console.log(`build failed (${buildResult.detail}); rolled back to ${path.relative(ROOT, buildResult.backup)}`);
-      } else {
-        console.log(`build failed (${buildResult.detail}); no previous artifacts to roll back to`);
-      }
-      writeState({ ...state, fingerprint: state.fingerprint, lastExitCode: 1, lastAction: 'build-failed-rollback' });
-      return 1;
-    }
-    writeState({ ...state, fingerprint: current.digest, builtAt: buildResult.startedAt, lastExitCode: 0, lastAction: 'build' });
-    console.log(`build ok: tsc=0 vite=0, artifacts present (${buildResult.artifacts.map((a) => `${path.relative(ROOT, a.path)}=${Math.round(a.mtime / 1000)}`).join(', ')})`);
-  } else {
-    console.log(`source fingerprint ${current.digest} unchanged (${current.files} files) — no rebuild`);
-  }
-
-  // A rebuild means the running process serves stale code: replace it (one instance, project-scoped).
-  let listener = await identifyListener();
-  if (buildResult && listener.listening && listener.sameProject) {
-    const stopped = await stopProjectInstance();
-    console.log(`replacing the running instance: ${stopped.reason}`);
-    listener = { listening: false };
-  }
-  if (listener.listening && listener.sameProject) {
-    console.log(`already running on port ${PORT} (this project); reusing it`);
-    return 0;
-  }
-  if (listener.listening && !listener.sameProject) {
-    console.log(
-      listener.responsive === false
-        ? `port ${PORT} is held by a process that does not answer /api/health (pid ${listener.pid ?? 'unknown'}); it is not this project, so nothing was killed. Set JARVIS_PORT or stop it yourself.`
-        : `port ${PORT} is held by another process — refusing to start. Stop it, or set JARVIS_PORT.`
-    );
-    return 1;
-  }
-
-  const child = spawn(process.execPath, [path.join(ROOT, 'dist', 'server', 'src', 'server', 'index.js')], {
+  const child = spawn(process.execPath, [SERVER_ENTRY], {
     cwd: ROOT,
     stdio: 'inherit',
     env: { ...process.env, JARVIS_PORT: String(PORT), JARVIS_HOST: HOST }
   });
-  writeState({ ...readState(), fingerprint: current.digest, builtAt: readState().builtAt ?? new Date().toISOString(), lastExitCode: null, lastAction: 'start', pid: child.pid });
-  const code = await new Promise((resolve) => child.on('exit', (c) => resolve(c ?? 0)));
-  writeState({ ...readState(), lastExitCode: code, lastAction: 'exit' });
-  return code;
+  fs.writeFileSync(PID_FILE, String(child.pid));
+  return { child, pid: child.pid, logFile: null, detached: false };
 };
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  launch().then((code) => process.exit(code));
+const launch = async () => {
+  if (flag('--status')) {
+    printStatus(await plan());
+    return 0;
+  }
+
+  if (flag('--stop')) {
+    const result = await stopProjectInstance();
+    console.log(result.stopped ? result.reason : `nothing stopped: ${result.reason}`);
+    return result.foreign ? 2 : 0;
+  }
+
+  const p = await plan();
+
+  if (flag('--check')) {
+    printStatus(p);
+    return 0;
+  }
+
+  if (p.listener.listening && !p.listener.sameProject) {
+    console.error(`\nport ${PORT} is in use by another program — nothing was killed and nothing was started.`);
+    console.error(`  ${p.listener.responsive ? `it answered /api/health as "${p.listener.health?.app ?? 'unknown'}" (dataDir ${p.listener.health?.dataDir ?? 'unknown'})` : `pid ${p.listener.pid ?? 'unknown'} does not answer /api/health`}`);
+    console.error('  free the port, or start on another one:  set JARVIS_PORT=4200 && jarvis\n');
+    return 2;
+  }
+
+  // Build-only: used by `jarvis build`. Never starts or stops anything.
+  if (flag('--build-only')) {
+    if (!p.needBuild && !flag('--force')) {
+      console.log(`build is current (fingerprint ${p.current.digest.slice(0, 12)}…) — nothing rebuilt`);
+      return 0;
+    }
+    console.log(`building (${p.reasons.join('; ') || 'forced'})…`);
+    const result = build();
+    if (!result.ok) {
+      if (result.backup && fs.existsSync(result.backup)) restoreArtifacts(result.backup);
+      console.error(`build failed: ${result.detail}`);
+      return 1;
+    }
+    writeBuildInfo({ fingerprint: p.current.digest, files: p.current.files, commit: gitCommit(), ref: gitRef(), builtAt: new Date().toISOString(), node: process.version, platform: process.platform });
+    writeState({ ...readState(), fingerprint: p.current.digest, builtAt: new Date().toISOString(), lastExitCode: 0, lastAction: 'build' });
+    console.log(`build ok — tsc=0, vite=0, stamped ${p.current.digest.slice(0, 12)}…`);
+    return 0;
+  }
+
+  let buildResult = null;
+  if (p.needBuild) {
+    console.log(`source fingerprint ${p.current.digest.slice(0, 16)}… — ${p.reasons.join('; ')}`);
+    console.log('building…');
+    buildResult = build();
+    if (!buildResult.ok) {
+      if (buildResult.backup && fs.existsSync(buildResult.backup)) {
+        restoreArtifacts(buildResult.backup);
+        console.error(`build failed: ${buildResult.detail}`);
+        console.error(`rolled back to ${rel(buildResult.backup)} — the previous build is intact. Nothing was started.`);
+      } else {
+        console.error(`build failed: ${buildResult.detail}. Nothing was started.`);
+      }
+      writeState({ ...readState(), lastExitCode: 1, lastAction: 'build-failed-rollback' });
+      return 1;
+    }
+    writeBuildInfo({
+      fingerprint: p.current.digest,
+      files: p.current.files,
+      commit: gitCommit(),
+      ref: gitRef(),
+      builtAt: new Date().toISOString(),
+      node: process.version,
+      platform: process.platform
+    });
+    writeState({ ...readState(), fingerprint: p.current.digest, builtAt: new Date().toISOString(), lastExitCode: 0, lastAction: 'build' });
+    console.log(`build ok — tsc=0, vite=0, artifacts written, stamped ${p.current.digest.slice(0, 12)}… (${gitCommit() ?? 'no git'})`);
+  } else {
+    console.log(`source fingerprint ${p.current.digest.slice(0, 16)}… unchanged — build is current`);
+  }
+
+  // Always replace a running instance so the browser can only ever reach the current build.
+  if (p.listener.listening && p.listener.sameProject) {
+    const stopped = await stopProjectInstance();
+    console.log(stopped.stopped ? stopped.reason : `could not stop the running instance: ${stopped.reason}`);
+  }
+
+  const started = startServer({ background: flag('--background') });
+  const expected = p.current.digest;
+  const health = await waitForHealth({ expectedFingerprint: expected });
+
+  if (!health) {
+    console.error(`the server did not answer on port ${PORT} within 90s. Log: ${started.logFile ?? 'foreground output'}`);
+    return 1;
+  }
+
+  const servedFingerprint = health.build?.fingerprint ?? null;
+  if (servedFingerprint !== expected) {
+    console.error('\nSTARTED THE WRONG BUILD — this is the exact failure you were seeing.');
+    console.error(`  expected ${expected.slice(0, 16)}…  but /api/health reports ${servedFingerprint ? `${servedFingerprint.slice(0, 16)}…` : 'no build stamp'}`);
+    console.error('  another process is answering on the port. Stop it and run `jarvis` again.');
+    return 3;
+  }
+
+  console.log(`
+J.A.R.V.I.S. 5.0 is running the current build
+  url         http://localhost:${PORT}
+  pid         ${health.pid ?? started.pid}
+  build       ${expected.slice(0, 16)}… (${gitCommit() ?? 'no git'})
+  source      ${p.current.files} files fingerprinted
+  voice       ${health.voice ?? 'see /api/status'}
+  ${started.logFile ? `log         ${rel(started.logFile)}` : ''}
+`);
+
+  if (!started.detached) {
+    const code = await new Promise((resolve) => started.child.on('exit', (c) => resolve(c ?? 0)));
+    writeState({ ...readState(), lastExitCode: code, lastAction: 'exit' });
+    return code;
+  }
+  return 0;
+};
+
+if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('jarvis.mjs')) {
+  launch().then((code) => process.exit(code)).catch((err) => {
+    console.error('launcher crashed:', err?.message ?? err);
+    process.exit(1);
+  });
 }
 
-export { launch, stopProjectInstance, identifyListener };
+export { launch, stopProjectInstance, identifyListener, fingerprint as sourceFingerprint };
