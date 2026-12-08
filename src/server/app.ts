@@ -110,13 +110,24 @@ export function createApp(services: Services): express.Express {
    * pass while the browser still received stale code.
    */
   const STARTUP_AT = new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString();
-  const STARTUP_BUILD: unknown = (() => {
+  const STARTUP_BUILD_RAW: unknown = (() => {
     try {
       return JSON.parse(fs.readFileSync(path.join(services.env.webDist, '..', 'build-info.json'), 'utf8')) as unknown;
     } catch {
       return null;
     }
   })();
+  const STARTUP_BUILD = STARTUP_BUILD_RAW;
+
+  /*
+   * The document is stamped with the build the *process* is running. An open tab compares that stamp
+   * with /api/health; when a newer build takes over the port the stamp changes and the tab reloads
+   * itself, so "I rebuilt but the window still shows the old app" cannot happen.
+   */
+  const BUILD_META_TAG = `<meta name="jarvis-build" content="${(() => {
+    const b = STARTUP_BUILD as { fingerprint?: string; commit?: string | null } | null;
+    return b?.fingerprint ? `${b.fingerprint}:${b.commit ?? ''}` : 'unknown';
+  })()}" />`;
 
   /*
    * The identity block lets the launcher tell this project's instance from an unrelated process on the
@@ -1118,13 +1129,42 @@ export function createApp(services: Services): express.Express {
 
   /* --------------------------- static web --------------------------- */
   if (fs.existsSync(services.env.webDist)) {
-    app.use(express.static(services.env.webDist, { index: 'index.html', maxAge: '1h' }));
+    /*
+     * Cache policy matters more than it looks. `maxAge: '1h'` on everything meant that after a rebuild
+     * the browser kept replaying the previous bundle for an hour: the server reported the new build on
+     * /api/health while the window still showed the old UI (no Evolution button, old graph). Only the
+     * content-hashed files under /assets are safe to cache; the entry document must never be.
+     */
+    app.use(
+      express.static(services.env.webDist, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          const name = path.basename(filePath);
+          if (/[\\/]assets[\\/]/.test(filePath) && /-[A-Za-z0-9_-]{6,}\.[a-z0-9]+$/.test(name)) {
+            // Content-addressed: the name changes whenever the bytes change.
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (name === 'index.html' || name.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        }
+      })
+    );
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
         next();
         return;
       }
-      res.sendFile(path.join(services.env.webDist, 'index.html'));
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      try {
+        const html = fs.readFileSync(path.join(services.env.webDist, 'index.html'), 'utf8');
+        res.type('html').send(html.includes('</head>') ? html.replace('</head>', `${BUILD_META_TAG}\n</head>`) : html);
+      } catch {
+        res.sendFile(path.join(services.env.webDist, 'index.html'));
+      }
     });
   } else {
     app.get('/', (_req, res) => {

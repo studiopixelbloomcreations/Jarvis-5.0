@@ -14,6 +14,7 @@ import type { ReactorState } from './components/Reactor';
 import { api, getToken, login, post } from './lib/api';
 import { EventSocket, type ConnectionState } from './lib/ws';
 import { useVoice } from './lib/useVoice';
+import { useBuildWatch } from './lib/useBuildWatch';
 import type { GraphNode, GraphSnapshot, McpServerInfo, StatusResponse, TaskSummary } from './lib/types';
 import type { ServerEvent } from '../shared/contracts';
 
@@ -26,6 +27,8 @@ interface ConfirmationReq {
 
 export default function App(): JSX.Element {
   const [authed, setAuthed] = useState<boolean>(() => Boolean(getToken()));
+  // Reload the tab if a newer build takes over the port (launcher rebuild + restart).
+  useBuildWatch(true);
   const [tokenInput, setTokenInput] = useState('');
   const [pairError, setPairError] = useState<string | null>(null);
   const [status, setStatus] = useState<StatusResponse | null>(null);
