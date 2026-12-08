@@ -6,6 +6,7 @@ import type { ModelGateway } from './models.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { VoiceStatus } from '../../shared/contracts.js';
 import { bus } from './events.js';
+import { persona } from './persona.js';
 import { logger, redact } from './logging.js';
 
 /** Live tool: the voice layer may hand structured work to the orchestrator. */
@@ -64,6 +65,24 @@ export function buildLiveSetup(input: {
       tools: [{ functionDeclarations: [DELEGATE_TOOL] }]
     }
   };
+}
+
+/**
+ * The system instruction sent to Gemini Live.
+ *
+ * Composed from the authoritative persona (spoken-delivery channel) plus the owner's stored additions.
+ * Exported so a regression test can prove the voice surface carries the same identity as the text one.
+ */
+export function liveSystemPrompt(db: Db): string {
+  const stored = db.getSetting('agent.systemPrompt')?.trim();
+  // A stored value that is just an old copy of the default is noise, not a preference.
+  const extra = stored && !/^You are J\.A\.R\.V\.I\.S\. 5\.0[: ]/i.test(stored) ? stored : undefined;
+  return persona({
+    channel: 'voice',
+    extra,
+    role:
+      'You are the conversation layer. For anything needing research, code, files, tools or multiple steps, call delegate_to_jarvis and speak only the verified status the orchestrator returns. Never claim work the ledger has not verified.'
+  });
 }
 
 export interface LiveProbe {
@@ -526,7 +545,13 @@ export class VoiceService {
       let setupAccepted = false;
 
       socket.on('open', () => {
-        const agent = this.db.getSetting('agent.systemPrompt') ?? 'You are J.A.R.V.I.S. 5.0: concise, capable, politely British, lightly dry. You are the conversation layer only: for anything needing research, code, files, tools or multiple steps, call delegate_to_jarvis and speak only the verified status the orchestrator returns. Never claim work the ledger has not verified.';
+        /*
+         * The Live session speaks with the same identity as every other surface. A setting may refine
+         * the owner's preferences, but it can no longer *replace* the persona - an older install had a
+         * stored one-line prompt in `agent.systemPrompt`, which is why the spoken JARVIS and the written
+         * JARVIS did not sound like the same intelligence.
+         */
+        const agent = liveSystemPrompt(this.db);
         /*
          * Only fields BidiGenerateContentSetup actually declares. The API rejects the whole setup
          * with close code 1007 for anything else (toolConfig, thinkingConfig) — verified against

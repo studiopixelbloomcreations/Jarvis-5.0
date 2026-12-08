@@ -99,3 +99,48 @@ Evidence pointers use repository paths and, where relevant, the exact commands t
 6. **Self-evolution depth (§11)** — verified playbooks exist for skills, not for arbitrary code patches (no isolated worktree patching).
 7. **Endpoint access classification (§4.2)** and **performance measurement on the target machine (§15)** — not done here.
 8. **Workshop card** — file diffs and screenshots are not embedded.
+
+---
+
+## D. Personality, identity and immediate implementation directive
+
+Implemented in `src/server/core/persona.ts` (single authority, `PERSONA_VERSION = jarvis.persona/1`).
+Every claim below is backed by a test in `tests/personality.test.ts` (14 assertions across prompt
+integration and character invariants) or by real model output in `docs/personality-evidence.md`
+(10 recorded conversations through the application's own gateway with the real NIM credential).
+
+| § | Requirement | Status | Evidence / gap |
+|---|---|---|---|
+| 1.1 | Core identity: composed, articulate, observant, analytical, proactive, resourceful, confident, adaptable, occasionally witty, persistent, accountable | **IMPLEMENTED AND VERIFIED** | `IDENTITY`, `CONDUCT` in `persona.ts`; identity sent to the model on all four surfaces (`tests/personality.test.ts`); 10/10 live conversations in voice |
+| 1.2 | Communication style: refined, clear, proportional, no chatbot filler or corporate register | **IMPLEMENTED AND VERIFIED** | Explicit prohibitions (`FORBIDDEN_PHRASES`, closing-offer patterns); live probe lints every reply: 10/10 clean, no filler, no emoji, no exclamation marks |
+| 1.3 | Quiet confidence; never panic, never blame the owner | **IMPLEMENTED AND VERIFIED** | `CONDUCT` + `RAPPORT`; recorded replies to "nothing works" take the problem without defensiveness |
+| 1.4 | Subtle, context-aware dry humour | **IMPLEMENTED AND VERIFIED** | `STYLE` rules with a hard constraint that wit never displaces a useful sentence; live "prioritise" reply is light and useful |
+| 1.5 | Emotional intelligence, without pretending to be human | **IMPLEMENTED AND VERIFIED** | `RAPPORT` per emotional state plus an explicit no-human-claims line; corrected after a live run showed a flat "Good." in place of warmth |
+| 1.6 | Continuity through authorised memory; does not re-ask what it holds | **IMPLEMENTED AND VERIFIED** | `RAPPORT` continuity rule; live "what are we working on" reply refuses to invent context it was not given |
+| 1.7 | Proactive but not intrusive | **IMPLEMENTED AND VERIFIED** | `CONDUCT` (raise it once, briefly); no intrusive notification from the persona layer |
+| 1.8 | Operational discipline: understand→plan→execute→monitor→investigate→repair→verify→report | **IMPLEMENTED AND VERIFIED** | `OPERATION` section; aligned with the four verification gates and the task ledger |
+| 1.9 | Persistence, accountability, no hidden failures | **IMPLEMENTED AND VERIFIED** | `OPERATION` + no-fabrication rules; failure register and repair records unchanged by the persona |
+| 1.10 | One unified identity across agents and subagents | **IMPLEMENTED AND VERIFIED** | `UNITY` section; every catalogue agent prompt contains the identical core (asserted for all agents in `AGENTS`) |
+| 1.11 | Voice personality through Gemini Live; Charon voice preserved; no silent switch to OS speech | **IMPLEMENTED AND VERIFIED** | `liveSystemPrompt()` composes persona + spoken-delivery rules into `buildLiveSetup`; voice name comes from config (`voice.voiceName`), never substituted. A live audio session was not re-opened in this pass — the setup payload and prompt are asserted, the audio path was verified in the earlier Live acceptance run |
+| 1.12 | Same personality across every mode | **IMPLEMENTED AND VERIFIED** | `channel` selects delivery rules only; the core is shared (asserted to be a prefix of voice and text prompts) |
+| 2.1 | Personality applied to the actual runtime, not just a file | **IMPLEMENTED AND VERIFIED** | Four integration points wired: central brain (`brain.baseSystem`), specialist agents (`WORKER_PROMPT`), executing agents (`agentRuntime`), Gemini Live (`voice.liveSystemPrompt`) |
+| 2.2 | Do not stop at the personality | **PARTIALLY IMPLEMENTED** | Backlog continues; see section B/C rows and the status table in `docs/SUPREME_5.0_REPORT.md` |
+| 3.2 A | Broader recovery path (diagnose → repair → test → retry) | **PARTIALLY IMPLEMENTED** | Model-level recovery done and tested (`tests/agent-recovery.test.ts`); the full diagnose-repair-retry service is the next unit of work |
+| 3.2 B–H | Failure memory depth, background recovery, subagent scale, skill lifecycle, living galaxy, filesystem awareness, failure injection | **PARTIALLY IMPLEMENTED** | Each row is tracked in section B/C with its own evidence; none is claimed complete |
+
+### Personality integration points (exact)
+
+| Surface | File | Function |
+|---|---|---|
+| Central orchestrator (plan, review, final answer) | `src/server/core/brain.ts` | `baseSystem()` |
+| Specialist worker agents | `src/server/core/agents.ts` | `WORKER_PROMPT()` |
+| Conversational coordinator | `src/server/core/agents.ts` | `AGENTS[A00].systemPrompt` |
+| Executing agents (real tool loop) | `src/server/core/agentRuntime.ts` | `SYSTEM` |
+| Gemini Live | `src/server/core/voice.ts` | `liveSystemPrompt()` → `buildLiveSetup()` |
+
+### Defects found by running the personality, and what fixed them
+
+1. Asked about its own port, the model invented an answer. → Added the no-invented-details rule; the live reply now offers to check.
+2. Forbidding "let me know if you need anything else" made replies terse enough to read as indifference ("Good."). → Added a warmth floor naming what was achieved, and a note that brevity is not terseness.
+3. Asked what it did about a failure, it narrated repairs it never performed ("re-issued the request… cleared the context… now checking"). → Added the no-fabrication rule: report only actions present in the conversation or the records given; live reply now states the record is not in the conversation and points to the ledger.
+4. Asked about current work, it invented projects. → Same rule extended to continuity; live reply now says the context was not provided.

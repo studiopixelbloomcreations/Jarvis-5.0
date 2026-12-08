@@ -105,7 +105,12 @@ describe('VER — Gate 4 self-repair', () => {
         .run('edge-dangling', 'note_missing_a', 'note_missing_b', 'wikilink', 0.9, 'wikilink', new Date().toISOString());
       expect(local.services.knowledge.invariants().ok).toBe(false);
 
-      const taskId = local.services.orchestrator.submit({ text: 'good morning', source: 'text' }).taskId;
+      /*
+       * This fixture used "good morning" because a greeting used to be a local telemetry task. Greetings
+       * are now conversation and need a model, so the trigger is an explicit local task instead. The
+       * assertions below are unchanged: G4 must repair the invariant, not fail the task.
+       */
+      const taskId = local.services.orchestrator.submit({ text: 'system status', source: 'text' }).taskId;
       const started = Date.now();
       let row = local.services.db.getTask(taskId);
       while (row && !['COMPLETE', 'PARTIAL', 'BLOCKED', 'FAILED'].includes(row.status) && Date.now() - started < 20000) {

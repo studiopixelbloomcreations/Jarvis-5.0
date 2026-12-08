@@ -67,7 +67,7 @@ export interface Plan {
   risk: 'READ_ONLY' | 'SAFE_REVERSIBLE' | 'SENSITIVE' | 'HIGH_IMPACT';
   criteria: Criterion[];
   steps: StepSpec[];
-  answerKind: 'SEARCH' | 'MEMORY' | 'NOTE' | 'TELEMETRY' | 'CALC' | 'REMINDER' | 'INDEX' | 'FILE' | 'SHELL' | 'WEB' | 'LAUNCH' | 'BACKUP' | 'RESEARCH' | 'CLARIFY' | 'UNSUPPORTED' | 'AGENT';
+  answerKind: 'SEARCH' | 'CHAT' | 'MEMORY' | 'NOTE' | 'TELEMETRY' | 'CALC' | 'REMINDER' | 'INDEX' | 'FILE' | 'SHELL' | 'WEB' | 'LAUNCH' | 'BACKUP' | 'RESEARCH' | 'CLARIFY' | 'UNSUPPORTED' | 'AGENT';
   needsModel: boolean;
 }
 
@@ -90,6 +90,21 @@ export function startsAsQuestion(text: string): boolean {
   return STARTS_AS_QUESTION.test(text.trim().toLowerCase());
 }
 
+const GREETING = /^(hi|hey|hello|yo|good (morning|afternoon|evening)|morning|evening|afternoon)\b/i;
+const SMALL_TALK = /^(how are you( doing)?|how's it going|how are things|you (ok|okay|alright)|what'?s up|who are you|what are you)\b/i;
+
+/**
+ * Small talk is anything a person would say to a colleague at the door: a greeting, an enquiry about how
+ * they are, or a question about who they are. None of it needs a tool, a search or a status probe.
+ */
+export function isSmallTalk(text: string): boolean {
+  const t = text.trim().replace(/[.!?]+$/, '');
+  if (GREETING.test(t)) return true;
+  if (SMALL_TALK.test(t)) return true;
+  // "Morning, how are you doing?" - a greeting followed by a pleasantry.
+  return /^(hi|hey|hello|morning|evening|afternoon)[^a-z]{0,3}(jarvis)?[,!.]?\s+(how are you|how's it going)/i.test(t);
+}
+
 export function classify(text: string): { intent: string; risk: Plan['risk'] } {
   const t = text.toLowerCase();
   const question = startsAsQuestion(t);
@@ -102,7 +117,13 @@ export function classify(text: string): { intent: string; risk: Plan['risk'] } {
   if (!question && /(backup|snapshot)/.test(t)) return { intent: 'backup.create', risk: 'SAFE_REVERSIBLE' };
   if (!question && /^(remind me|set a reminder)/.test(t)) return { intent: 'reminder.create', risk: 'SAFE_REVERSIBLE' };
   if (/(calculate|what is|compute|how much is)[^a-z]*[0-9]/.test(t) && /[0-9]\s*[-+*/%^]\s*[0-9]/.test(t)) return { intent: 'calc.evaluate', risk: 'READ_ONLY' };
-  if (/(system status|status report|good morning|good evening|diagnostics|how are you)/.test(t)) return { intent: 'system.telemetry', risk: 'READ_ONLY' };
+  /*
+   * A greeting is conversation. This rule used to send "Morning, how are you doing?" straight to
+   * telemetry, so the owner asked how JARVIS was and got a CPU and memory readout - the personality
+   * never reached the model at all. Status must be requested explicitly now.
+   */
+  if (isSmallTalk(t)) return { intent: 'chat.smalltalk', risk: 'READ_ONLY' };
+  if (/(system status|status report|diagnostics|system health|host status|resource usage|how are you performing)/.test(t)) return { intent: 'system.telemetry', risk: 'READ_ONLY' };
   if (/(find|search|look for|what do you know about|tell me about).*(note|brain|knowledge|memory|document)/.test(t) || /^(search|find)\b/.test(t)) return { intent: 'knowledge.search', risk: 'READ_ONLY' };
   if (/(list files|show files|ls )/.test(t)) return { intent: 'fs.list', risk: 'READ_ONLY' };
   if (!question && /(save|create|add)\s+(a\s+)?note/.test(t)) return { intent: 'note.create', risk: 'SAFE_REVERSIBLE' };
@@ -215,6 +236,22 @@ export function buildPlan(text: string, opts: { contextQueries?: string[]; viaBr
       steps: [step({ key: 'remind', kind: 'reminder', agentId: 'A25', title: `Remind: ${body}`, toolId: 'reminder.create', input: { text: body, inMinutes: minutes }, dependsOn: [], executor: 'local', profileId: 'local' })],
       answerKind: 'REMINDER',
       needsModel: false
+    };
+  }
+
+  if (intent === 'chat.smalltalk') {
+    return {
+      intent,
+      risk,
+      criteria: [
+        { id: 'c1', text: 'The reply was produced by the configured model, not by a template', check: { type: 'step_ok', ref: 'reply' } },
+        { id: 'c2', text: 'The reply is attributable to the JARVIS persona', check: { type: 'step_ok', ref: 'reply' } }
+      ],
+      steps: [
+        step({ key: 'reply', kind: 'model_answer', agentId: 'A00', title: 'Reply as JARVIS', input: { mode: 'chat', text: trimmed }, dependsOn: [], executor: 'nim', profileId: 'nim.fast' })
+      ],
+      answerKind: 'CHAT',
+      needsModel: true
     };
   }
 

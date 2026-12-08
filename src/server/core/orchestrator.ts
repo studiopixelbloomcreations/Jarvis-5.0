@@ -9,7 +9,7 @@ import type { ModelGateway } from './models.js';
 import { buildPlan, classify, type Plan, type StepSpec } from './planner.js';
 import { VerificationService, type StepRun } from './verification.js';
 import type { ToolGateway, InvokeResult } from '../tools/index.js';
-import { runSpecialist, getAgent } from './agents.js';
+import { runSpecialist, chatReply, getAgent } from './agents.js';
 import { executeAgent } from './agentRuntime.js';
 import type { FailureMemory } from './failures.js';
 import { BrainUnavailableError, NemotronBrain, type BrainPlan, type SpecialistRun } from './brain.js';
@@ -854,6 +854,38 @@ export class Orchestrator {
     modelsUsed: ModelUseSummary[],
     run: StepRun
   ): Promise<StepRun> {
+    const mode = (spec.input as { mode?: string } | undefined)?.mode;
+    if (mode === 'chat') {
+      /*
+       * Conversation, not retrieval. No search, no citations, no template: the model answers with the
+       * persona and the reply is recorded as evidence like any other executed step.
+       */
+      const text = (spec.input as { text?: string } | undefined)?.text ?? this.db.getTask(taskId)?.requestText ?? '';
+      const reply = await chatReply(this.models, { taskId, text, failures: this.failures, profileId: spec.profileId });
+      if (!reply.ok || !reply.text) {
+        run.status = 'FAILED';
+        run.error = reply.error ?? 'the model produced no conversational reply';
+        if (reply.blocker) blockers.push(reply.blocker);
+        this.db.updateStep(`${taskId}_${spec.key}`, { status: 'FAILED', error: run.error, finishedAt: new Date().toISOString() });
+        return run;
+      }
+      run.status = 'DONE';
+      run.output = { text: reply.text };
+      run.summary = 'Conversational reply produced by the configured model with the JARVIS persona.';
+      run.modelUse = reply.modelUse;
+      if (reply.modelUse) modelsUsed.push(reply.modelUse);
+      this.db.updateStep(`${taskId}_${spec.key}`, { status: 'DONE', output: run.output, finishedAt: new Date().toISOString() });
+      const ev = this.db.addEvidence({
+        id: `evd_${taskId}_${run.key}_reply`,
+        taskId,
+        stepId: `${taskId}_${spec.key}`,
+        kind: 'model_response',
+        title: 'Conversational reply',
+        body: { text: reply.text.slice(0, 4000), modelId: reply.modelUse?.modelId }
+      });
+      run.evidenceIds.push(ev.id);
+      return run;
+    }
     const search = runs.get('search');
     const hits = ((search?.output as { hits?: Array<{ title: string; snippet: string; noteId: string; path: string }> } | undefined)?.hits ?? []);
     if (hits.length === 0) {
@@ -881,7 +913,7 @@ export class Orchestrator {
         'Cite each claim as [n]. If the sources do not answer it, say so plainly and do not invent content. Keep it under 250 words.'
       ].join('\n\n'),
       context
-    });
+    }, this.failures);
     if (specialist.ok && specialist.text) {
       run.status = 'DONE';
       run.output = { text: specialist.text, citations: hits.map((h) => ({ noteId: h.noteId, title: h.title, path: h.path })) };
@@ -919,6 +951,38 @@ export class Orchestrator {
     modelsUsed: ModelUseSummary[],
     run: StepRun
   ): Promise<StepRun> {
+    const mode = (spec.input as { mode?: string } | undefined)?.mode;
+    if (mode === 'chat') {
+      /*
+       * Conversation, not retrieval. No search, no citations, no template: the model answers with the
+       * persona and the reply is recorded as evidence like any other executed step.
+       */
+      const text = (spec.input as { text?: string } | undefined)?.text ?? this.db.getTask(taskId)?.requestText ?? '';
+      const reply = await chatReply(this.models, { taskId, text, failures: this.failures, profileId: spec.profileId });
+      if (!reply.ok || !reply.text) {
+        run.status = 'FAILED';
+        run.error = reply.error ?? 'the model produced no conversational reply';
+        if (reply.blocker) blockers.push(reply.blocker);
+        this.db.updateStep(`${taskId}_${spec.key}`, { status: 'FAILED', error: run.error, finishedAt: new Date().toISOString() });
+        return run;
+      }
+      run.status = 'DONE';
+      run.output = { text: reply.text };
+      run.summary = 'Conversational reply produced by the configured model with the JARVIS persona.';
+      run.modelUse = reply.modelUse;
+      if (reply.modelUse) modelsUsed.push(reply.modelUse);
+      this.db.updateStep(`${taskId}_${spec.key}`, { status: 'DONE', output: run.output, finishedAt: new Date().toISOString() });
+      const ev = this.db.addEvidence({
+        id: `evd_${taskId}_${run.key}_reply`,
+        taskId,
+        stepId: `${taskId}_${spec.key}`,
+        kind: 'model_response',
+        title: 'Conversational reply',
+        body: { text: reply.text.slice(0, 4000), modelId: reply.modelUse?.modelId }
+      });
+      run.evidenceIds.push(ev.id);
+      return run;
+    }
     const search = runs.get('search');
     const results = ((search?.output as { results?: Array<{ title: string; url: string; snippet: string }> } | undefined)?.results ?? []);
     if (results.length === 0) {
@@ -981,6 +1045,12 @@ export class Orchestrator {
 
     const parts: string[] = [];
     switch (plan.answerKind) {
+      case 'CHAT': {
+        const reply = runs.find((r) => r.key === 'reply');
+        const text = (reply?.output as { text?: string } | undefined)?.text;
+        parts.push(text ?? reply?.error ?? 'I did not manage to produce a reply.');
+        break;
+      }
       case 'SEARCH': {
         const answerRun = runs.find((r) => r.key === 'answer');
         const text = (answerRun?.output as { text?: string } | undefined)?.text;
