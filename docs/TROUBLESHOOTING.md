@@ -144,6 +144,24 @@ automatically and re-runs the gates. If it persists, re-index from the app (**LE
 
 `docs/GITHUB_SYNC.md` — set `GITHUB_TOKEN` or add the deploy key in `~/.ssh/jarvis_deploy.pub`.
 
+## `jarvis` prints `launcher crashed: ENOENT: mkdir 'C:\C:\Users\...%205.0.1\data\launcher'`
+
+Windows-only path bug that existed briefly in `scripts/jarvis.mjs`: the project root was derived from
+`new URL(import.meta.url).pathname`, which on Windows is `/C:/Users/name/Jarvis%205.0.1/...`. Resolving
+that produces the doubled drive letter and leaves `%20` in the folder name, so every path was wrong.
+Fixed by using `fileURLToPath(import.meta.url)`.
+
+The same bug made the source walk find nothing, which produced the fingerprint
+`e3b0c44298fc1c14...` - that is `sha256("")`, the hash of an empty input. If you ever see it again, the
+launcher cannot see your source tree; it now refuses with `no source files found under <root>` instead
+of building a meaningless stamp.
+
+## `jarvis` prints `node_modules is missing - run: npm install`
+
+It no longer asks. A puller that re-syncs the checkout can drop `node_modules`, so the launcher runs
+`npm ci` itself (falling back to `npm install`), then builds and starts. Pass `--no-install` on the
+launcher if you deliberately want an offline start.
+
 ## `jarvis` fails immediately with `Unexpected token 'the' in expression or statement`
 
 A Windows PowerShell 5.1 encoding fault, not a logic fault: PS 5.1 reads `.ps1` files as ANSI unless they

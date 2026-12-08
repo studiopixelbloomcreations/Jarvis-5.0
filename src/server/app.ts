@@ -104,27 +104,37 @@ export function createApp(services: Services): express.Express {
   });
 
   /*
+   * Read once, at module load, and never again. `dist/build-info.json` is rewritten by the launcher on
+   * every build, so a process that re-read it would report the fingerprint of a build it does not
+   * contain - an older process would claim to be current, and the launcher's post-start check would
+   * pass while the browser still received stale code.
+   */
+  const STARTUP_AT = new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString();
+  const STARTUP_BUILD: unknown = (() => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(services.env.webDist, '..', 'build-info.json'), 'utf8')) as unknown;
+    } catch {
+      return null;
+    }
+  })();
+
+  /*
    * The identity block lets the launcher tell this project's instance from an unrelated process on the
    * same port, and — more importantly — prove that the process answering the browser is the build that
    * was just produced. `build` is read from dist/build-info.json, which the launcher stamps after a
    * verified build. No secrets: app name, data directory, pid, version, fingerprint, commit.
    */
   app.get('/api/health', (_req, res) => {
-    let build: unknown = null;
-    try {
-      build = JSON.parse(fs.readFileSync(path.join(services.env.webDist, '..', 'build-info.json'), 'utf8')) as unknown;
-    } catch {
-      build = null;
-    }
     res.json({
       ok: true,
       app: 'j.a.r.v.i.s',
       version: services.env.appVersion,
       pid: process.pid,
       dataDir: services.env.dataDir,
-      build,
+      build: STARTUP_BUILD,
       voice: services.voice.status().state,
-      startedAt: new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString(),
+      startedAt: STARTUP_AT,
+      uptimeSeconds: Math.round(process.uptime()),
       time: new Date().toISOString()
     });
   });

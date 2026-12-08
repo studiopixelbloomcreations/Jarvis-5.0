@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 /**
- * `jarvis` — the one command that owns the lifecycle.
+ * `jarvis` - the one command that owns the lifecycle.
  *
  * Guarantee this file exists to provide: **the app you get is always the app in the source tree.**
  *
  *  1. Fingerprint the source (content hashes, not Git, not timestamps). Notes, databases, logs and
- *     data/ can never trigger — or mask — a rebuild.
+ *     data/ can never trigger - or mask - a rebuild.
  *  2. If the fingerprint differs from the one baked into `dist/build-info.json`, or an artifact is
  *     missing, rebuild. A failed build rolls back to the previous artifact set and refuses to start.
  *  3. Stop any *previous instance of this project* (matched by the data directory it reports), then
  *     start the freshly built one. An unrelated process on the port is reported, never killed.
  *  4. After starting, verify `/api/health` reports the fingerprint that was just built. If it does
- *     not, the old process is still answering — say so loudly instead of pretending.
+ *     not, the old process is still answering - say so loudly instead of pretending.
  *
  * Usage
  *   jarvis                  start in the foreground (rebuild/restart as needed)
@@ -22,16 +22,19 @@
  *   jarvis --stop           stop this project's instance
  *   jarvis --status         running instance, its build, and whether it is current
  *
- * Exit codes: 0 ok · 1 build/config failure · 2 port held by another program · 3 started but the
+ * Exit codes: 0 ok * 1 build/config failure * 2 port held by another program * 3 started but the
  * wrong build answered.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+// fileURLToPath, not url.pathname: on Windows the latter is "/C:/Users/name/Jarvis%205.0.1/...",
+// which resolves to "C:\C:\Users\name\Jarvis%205.0.1" and breaks every path in this file.
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const IS_WINDOWS = process.platform === 'win32';
 const STATE_DIR = path.join(ROOT, 'data', 'launcher');
 const STATE_FILE = path.join(STATE_DIR, 'state.json');
@@ -90,6 +93,12 @@ const FINGERPRINT_EXCLUDE = [
 ];
 
 const ensureDir = (dir) => fs.mkdirSync(dir, { recursive: true });
+/** Windows paths are case-insensitive and may arrive with either separator. */
+const normPath = (p) => {
+  const normalized = path.resolve(p).replace(/[\\/]+/g, path.sep);
+  return IS_WINDOWS ? normalized.toLowerCase() : normalized;
+};
+const samePath = (a, b) => normPath(a) === normPath(b);
 const rel = (p) => path.relative(ROOT, p).split(path.sep).join('/');
 
 const walk = (target, files = []) => {
@@ -176,18 +185,52 @@ const restoreArtifacts = (from) => {
   }
 };
 
-/** Runs a project-local CLI with the current node binary — no shell, no `npx`, works on Windows. */
+/** Runs a project-local CLI with the current node binary - no shell, no `npx`, works on Windows. */
 const runLocal = (relativeScript, cliArgs) => {
   const script = path.join(ROOT, 'node_modules', ...relativeScript.split('/'));
-  if (!fs.existsSync(script)) return { status: 1, stdout: '', stderr: `missing ${rel(script)} — run: npm install` };
+  if (!fs.existsSync(script)) return { status: 1, stdout: '', stderr: `missing ${rel(script)} - run: npm install` };
   const out = spawnSync(process.execPath, [script, ...cliArgs], { cwd: ROOT, encoding: 'utf8' });
   return { status: out.status ?? 1, stdout: out.stdout ?? '', stderr: out.stderr ?? '' };
 };
 
+const REQUIRED_MODULES = ['typescript/bin/tsc', 'vite/bin/vite.js'];
+
+const depsMissing = () =>
+  !fs.existsSync(path.join(ROOT, 'node_modules')) ||
+  REQUIRED_MODULES.some((m) => !fs.existsSync(path.join(ROOT, 'node_modules', ...m.split('/'))));
+
+/**
+ * A puller that re-syncs the checkout can drop node_modules. Installing dependencies is part of
+ * "build it if it is not built", so the launcher does it instead of telling the user to.
+ */
+const installDeps = () => {
+  const npm = IS_WINDOWS ? 'npm.cmd' : 'npm';
+  const lock = fs.existsSync(path.join(ROOT, 'package-lock.json'));
+  const npmArgs = lock ? ['ci', '--no-audit', '--no-fund'] : ['install', '--no-audit', '--no-fund'];
+  console.log(`node_modules is missing or incomplete - installing dependencies (npm ${npmArgs[0]})...`);
+  const out = spawnSync(npm, npmArgs, { cwd: ROOT, encoding: 'utf8', shell: IS_WINDOWS, stdio: 'inherit' });
+  const status = out.status ?? 1;
+  if (status !== 0) {
+    // npm ci refuses when the lockfile and package.json disagree; npm install is the fallback.
+    if (lock) {
+      const retry = spawnSync(npm, ['install', '--no-audit', '--no-fund'], { cwd: ROOT, encoding: 'utf8', shell: IS_WINDOWS, stdio: 'inherit' });
+      if ((retry.status ?? 1) === 0) return { ok: true, detail: 'npm install' };
+    }
+    return { ok: false, detail: `npm ${npmArgs[0]} failed (exit ${status})` };
+  }
+  return { ok: true, detail: `npm ${npmArgs[0]}` };
+};
+
 const build = () => {
   const startedAt = new Date().toISOString();
-  if (!fs.existsSync(path.join(ROOT, 'node_modules'))) {
-    return { ok: false, startedAt, exitCodes: {}, artifacts: [], backup: null, detail: 'node_modules is missing — run: npm install' };
+  if (depsMissing()) {
+    if (flag('--no-install')) {
+      return { ok: false, startedAt, exitCodes: {}, artifacts: [], backup: null, detail: 'node_modules is missing or incomplete and --no-install was given' };
+    }
+    const install = installDeps();
+    if (!install.ok || depsMissing()) {
+      return { ok: false, startedAt, exitCodes: {}, artifacts: [], backup: null, detail: `dependencies could not be installed (${install.detail})` };
+    }
   }
   const previous = backupArtifacts();
   const tsc = runLocal('typescript/bin/tsc', ['-p', 'tsconfig.server.json']);
@@ -238,7 +281,8 @@ const findListenerPid = (port) => {
   if (IS_WINDOWS) {
     const out = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8' });
     for (const line of (out.stdout || '').split(/\r?\n/)) {
-      if (!line.includes(`:${port}`) || !/LISTENING/i.test(line)) continue;
+      // ":4173" alone also matches ":41730", so require the port to end the address token.
+      if (!new RegExp(`:${port}\\s`).test(line) || !/LISTENING/i.test(line)) continue;
       const parts = line.trim().split(/\s+/);
       const pid = Number(parts[parts.length - 1]);
       if (Number.isFinite(pid)) return pid;
@@ -256,7 +300,8 @@ const findListenerPid = (port) => {
 const killPid = (pid, force = false) => {
   try {
     if (IS_WINDOWS) {
-      spawnSync('taskkill', ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], { encoding: 'utf8' });
+      // A console node process ignores the window-close message, so always terminate the tree.
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8' });
     } else {
       process.kill(pid, force ? 'SIGKILL' : 'SIGTERM');
     }
@@ -276,7 +321,7 @@ const readPidFile = () => {
 };
 
 /**
- * Who is on our port? “Ours” means: the health payload names this app AND reports this project's
+ * Who is on our port? "Ours" means: the health payload names this app AND reports this project's
  * data directory. Anything else is somebody else's program and is left alone.
  */
 const identifyListener = async () => {
@@ -288,8 +333,7 @@ const identifyListener = async () => {
       ? { listening: true, responsive: false, sameProject: false, pid, health: null, build: null }
       : { listening: false };
   }
-  const expected = path.resolve(path.join(ROOT, 'data'));
-  const sameProject = health.app === 'j.a.r.v.i.s' && health.dataDir && path.resolve(health.dataDir) === expected;
+  const sameProject = health.app === 'j.a.r.v.i.s' && health.dataDir && samePath(health.dataDir, path.join(ROOT, 'data'));
   return { listening: true, responsive: true, sameProject, pid, health, build: health.build ?? null };
 };
 
@@ -314,7 +358,7 @@ const stopProjectInstance = async ({ quiet = false } = {}) => {
   if (!pid) return { stopped: false, reason: 'this project is running but its pid could not be read; stop it manually' };
   if (!quiet) {
     const served = listener.build?.fingerprint ? `build ${listener.build.fingerprint.slice(0, 12)}` : 'an older build (no build stamp)';
-    console.log(`stopping the running instance — pid ${pid}, ${served}`);
+    console.log(`stopping the running instance - pid ${pid}, ${served}`);
   }
   killPid(pid, false);
   for (let i = 0; i < 60; i += 1) {
@@ -385,17 +429,18 @@ const printStatus = (p) => {
   const line = (label, value) => console.log(`  ${label.padEnd(22)} ${value}`);
   console.log('\nJ.A.R.V.I.S. launcher status\n');
   line('project', ROOT);
-  line('source fingerprint', `${p.current.digest.slice(0, 16)}… (${p.current.files} files)`);
-  line('built fingerprint', p.stamped ? `${String(p.stamped.fingerprint).slice(0, 16)}… at ${p.stamped.builtAt}` : 'none (never built by this launcher)');
+  line('source fingerprint', `${p.current.digest.slice(0, 16)}... (${p.current.files} files)`);
+  line('built fingerprint', p.stamped ? `${String(p.stamped.fingerprint).slice(0, 16)}... at ${p.stamped.builtAt}` : 'none (never built by this launcher)');
   line('build commit', p.stamped?.commit ?? 'unknown');
-  line('rebuild needed', p.needBuild ? `yes — ${p.reasons.join('; ')}` : 'no');
+  line('rebuild needed', p.needBuild ? `yes - ${p.reasons.join('; ')}` : 'no');
+  line('dependencies', depsMissing() ? 'MISSING or incomplete - the next start installs them' : 'installed');
   line('port', `${PORT}`);
   if (!p.listener.listening) line('listener', 'nothing is listening');
-  else if (!p.listener.sameProject) line('listener', `another program (pid ${p.listener.pid}) — will not be touched`);
+  else if (!p.listener.sameProject) line('listener', `another program (pid ${p.listener.pid}) - will not be touched`);
   else {
     line('listener', `this project, pid ${p.listener.pid}`);
-    line('serving build', p.listener.build?.fingerprint ? `${String(p.listener.build.fingerprint).slice(0, 16)}…` : 'no build stamp (pre-launcher build)');
-    line('serving current code', p.runningIsCurrent ? 'yes' : 'NO — restart needed');
+    line('serving build', p.listener.build?.fingerprint ? `${String(p.listener.build.fingerprint).slice(0, 16)}...` : 'no build stamp (pre-launcher build)');
+    line('serving current code', p.runningIsCurrent ? 'yes' : 'NO - restart needed');
   }
   console.log('');
 };
@@ -438,13 +483,22 @@ const launch = async () => {
 
   const p = await plan();
 
+  // sha256("") is e3b0c442...: a fingerprint over zero files means the launcher cannot see the source
+  // tree at all, so any build stamp would be meaningless. Refuse instead of guessing.
+  if (p.current.files === 0) {
+    console.error(`\nno source files found under ${ROOT}`);
+    console.error('  expected src/, scripts/ and package.json - the checkout is incomplete or this');
+    console.error('  script is being run from outside the project. Nothing was built or started.\n');
+    return 1;
+  }
+
   if (flag('--check')) {
     printStatus(p);
     return 0;
   }
 
   if (p.listener.listening && !p.listener.sameProject) {
-    console.error(`\nport ${PORT} is in use by another program — nothing was killed and nothing was started.`);
+    console.error(`\nport ${PORT} is in use by another program - nothing was killed and nothing was started.`);
     console.error(`  ${p.listener.responsive ? `it answered /api/health as "${p.listener.health?.app ?? 'unknown'}" (dataDir ${p.listener.health?.dataDir ?? 'unknown'})` : `pid ${p.listener.pid ?? 'unknown'} does not answer /api/health`}`);
     console.error('  free the port, or start on another one:  set JARVIS_PORT=4200 && jarvis\n');
     return 2;
@@ -453,10 +507,10 @@ const launch = async () => {
   // Build-only: used by `jarvis build`. Never starts or stops anything.
   if (flag('--build-only')) {
     if (!p.needBuild && !flag('--force')) {
-      console.log(`build is current (fingerprint ${p.current.digest.slice(0, 12)}…) — nothing rebuilt`);
+      console.log(`build is current (fingerprint ${p.current.digest.slice(0, 12)}...) - nothing rebuilt`);
       return 0;
     }
-    console.log(`building (${p.reasons.join('; ') || 'forced'})…`);
+    console.log(`building (${p.reasons.join('; ') || 'forced'})...`);
     const result = build();
     if (!result.ok) {
       if (result.backup && fs.existsSync(result.backup)) restoreArtifacts(result.backup);
@@ -465,20 +519,20 @@ const launch = async () => {
     }
     writeBuildInfo({ fingerprint: p.current.digest, files: p.current.files, commit: gitCommit(), ref: gitRef(), builtAt: new Date().toISOString(), node: process.version, platform: process.platform });
     writeState({ ...readState(), fingerprint: p.current.digest, builtAt: new Date().toISOString(), lastExitCode: 0, lastAction: 'build' });
-    console.log(`build ok — tsc=0, vite=0, stamped ${p.current.digest.slice(0, 12)}…`);
+    console.log(`build ok - tsc=0, vite=0, stamped ${p.current.digest.slice(0, 12)}...`);
     return 0;
   }
 
   let buildResult = null;
   if (p.needBuild) {
-    console.log(`source fingerprint ${p.current.digest.slice(0, 16)}… — ${p.reasons.join('; ')}`);
-    console.log('building…');
+    console.log(`source fingerprint ${p.current.digest.slice(0, 16)}... - ${p.reasons.join('; ')}`);
+    console.log('building...');
     buildResult = build();
     if (!buildResult.ok) {
       if (buildResult.backup && fs.existsSync(buildResult.backup)) {
         restoreArtifacts(buildResult.backup);
         console.error(`build failed: ${buildResult.detail}`);
-        console.error(`rolled back to ${rel(buildResult.backup)} — the previous build is intact. Nothing was started.`);
+        console.error(`rolled back to ${rel(buildResult.backup)} - the previous build is intact. Nothing was started.`);
       } else {
         console.error(`build failed: ${buildResult.detail}. Nothing was started.`);
       }
@@ -495,9 +549,9 @@ const launch = async () => {
       platform: process.platform
     });
     writeState({ ...readState(), fingerprint: p.current.digest, builtAt: new Date().toISOString(), lastExitCode: 0, lastAction: 'build' });
-    console.log(`build ok — tsc=0, vite=0, artifacts written, stamped ${p.current.digest.slice(0, 12)}… (${gitCommit() ?? 'no git'})`);
+    console.log(`build ok - tsc=0, vite=0, artifacts written, stamped ${p.current.digest.slice(0, 12)}... (${gitCommit() ?? 'no git'})`);
   } else {
-    console.log(`source fingerprint ${p.current.digest.slice(0, 16)}… unchanged — build is current`);
+    console.log(`source fingerprint ${p.current.digest.slice(0, 16)}... unchanged - build is current`);
   }
 
   // Always replace a running instance so the browser can only ever reach the current build.
@@ -517,8 +571,8 @@ const launch = async () => {
 
   const servedFingerprint = health.build?.fingerprint ?? null;
   if (servedFingerprint !== expected) {
-    console.error('\nSTARTED THE WRONG BUILD — this is the exact failure you were seeing.');
-    console.error(`  expected ${expected.slice(0, 16)}…  but /api/health reports ${servedFingerprint ? `${servedFingerprint.slice(0, 16)}…` : 'no build stamp'}`);
+    console.error('\nSTARTED THE WRONG BUILD - this is the exact failure you were seeing.');
+    console.error(`  expected ${expected.slice(0, 16)}...  but /api/health reports ${servedFingerprint ? `${servedFingerprint.slice(0, 16)}...` : 'no build stamp'}`);
     console.error('  another process is answering on the port. Stop it and run `jarvis` again.');
     return 3;
   }
@@ -527,7 +581,7 @@ const launch = async () => {
 J.A.R.V.I.S. 5.0 is running the current build
   url         http://localhost:${PORT}
   pid         ${health.pid ?? started.pid}
-  build       ${expected.slice(0, 16)}… (${gitCommit() ?? 'no git'})
+  build       ${expected.slice(0, 16)}... (${gitCommit() ?? 'no git'})
   source      ${p.current.files} files fingerprinted
   voice       ${health.voice ?? 'see /api/status'}
   ${started.logFile ? `log         ${rel(started.logFile)}` : ''}
