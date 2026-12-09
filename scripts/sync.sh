@@ -93,7 +93,18 @@ if [ -n "${GCM:-}" ] && [ "$PUSH_URL" = "$REPO_URL_DEFAULT" ]; then
   fi
   unset TOKEN
 fi
-if OUT="$(GIT_TERMINAL_PROMPT=0 git push "$PUSH_URL" "HEAD:refs/heads/${BRANCH}" 2>&1)"; then
+PUSHED=""
+for attempt in 1 2 3; do
+  if OUT="$(GIT_TERMINAL_PROMPT=0 git push "$PUSH_URL" "HEAD:refs/heads/${BRANCH}" 2>&1)"; then
+    PUSHED=1
+    break
+  fi
+  # Transient transport failures ("unexpected disconnect while reading sideband packet")
+  # do occur on this network: retry before giving up.
+  say "push attempt ${attempt} failed: $(printf '%s' "$OUT" | tail -1)"
+  sleep 4
+done
+if [ -n "$PUSHED" ]; then
   say "pushed to https://github.com/${REPO_SLUG}/tree/${BRANCH}"
   exit 0
 fi
