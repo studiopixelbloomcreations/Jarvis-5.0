@@ -141,7 +141,7 @@ export default function CommandPalette({ open, onClose, onOpenNote, onOpenTask, 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setIndex((current) => Math.min(items.length - 1, current + 1));
+      setIndex((current) => (items.length === 0 ? 0 : Math.min(items.length - 1, current + 1)));
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       setIndex((current) => Math.max(0, current - 1));

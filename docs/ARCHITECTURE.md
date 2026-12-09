@@ -10,6 +10,8 @@ Browser (React + TypeScript + Three.js)
         ▼
 Local Node service (Express + ws)  ── single process, binds 0.0.0.0:$PORT
    routes → Orchestrator (task ledger, plan DAG, scheduler, cancellation)
+              ├─ InsightService → read-only projections: global search, graph communities
+              │     and bridges, knowledge hygiene, playbooks, telemetry, task timeline
               ├─ ToolGateway → PermissionService → tools (fs, knowledge, shell,
               │     memory, telemetry, web, desktop, backup, MCP)
               ├─ ModelGateway → NVIDIA NIM / Google Gemini adapters
@@ -45,6 +47,13 @@ Incidents, hypotheses and verified fixes live in SQLite. Updates are staged outs
 
 ### ADR-006 — Bounded concurrency and honest provider states
 Worker pool `MAX_WORKERS = 3`, per-profile limiter, 3-failure circuit breaker with a 30 s window. A profile is `HEALTHY` only after a metadata-only (`/models`) check with the owner's key; a catalogue listing is explicitly not access.
+
+### ADR-007 — Analytics are computed from the ledger, never stored as claims
+Search, graph communities, hygiene, playbooks, telemetry and the task timeline are read-only
+projections computed at request time (`InsightService`). There is no analytics table to drift from
+the source rows and no cached snapshot that can go stale. A playbook is marked verified only when a
+failure row itself carries a verification; a metric with no samples is `null`, not `0`. The UI
+renders the projection as received.
 
 ## 3. Data flow for one task
 

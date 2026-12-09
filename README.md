@@ -18,6 +18,7 @@ This build follows the supplied build pack (`docs/spec/`) except where the owner
 | Windows-only desktop actions (launch app, clipboard, screenshot) | IMPLEMENTED, gated to `win32`; **HARDWARE LIMITED** on Linux |
 | Account connectors (Spotify/YouTube/calendar/mail) | **CONFIGURATION REQUIRED** — no OAuth clients supplied |
 | Browser E2E (Playwright) | VERIFIED — 17/17 against the built UI (software GL, assertion-grade) |
+| Intelligence & observability layer (search, graph communities, hygiene, playbooks, telemetry, flight recorder) | VERIFIED — 7 read-only routes, 24 new tests, live smoke run on a throwaway data directory (see `docs/INTELLIGENCE_LAYER.md`) |
 
 Nothing in this repository claims a capability that the tests do not support.
 
@@ -84,6 +85,15 @@ each credential comes from: [docs/ENV_REFERENCE.md](docs/ENV_REFERENCE.md). Only
 4. Type `remember that the release train leaves on Thursday` → memory + galaxy note.
 5. Type `find the note about model routing` → grounded answer citing the actual note.
 6. Open **Settings → Models** to add a Google/NIM credential and health-check the profiles.
+7. Press **Ctrl/Cmd+K** for the command palette: search every note, task, agent, skill and artifact
+   from one field, or jump to Insights, Systems, the Workshop and other panels.
+
+The **Insights** sheet explains the graph (communities, hubs, bridges, orphans, duplicates, broken
+links, stale notes) and lets you light up a whole community in the galaxy. **Systems** shows
+measured runtime and ledger telemetry — memory, database size, task p50/p95, gate pass rates, model
+latency and queue depth — sampled every five seconds. Nothing in either sheet is estimated; the
+numbers come from `/api/graph/analytics`, `/api/knowledge/health` and `/api/observability`
+(see `docs/INTELLIGENCE_LAYER.md`).
 
 ## Scripts
 
@@ -110,6 +120,9 @@ each credential comes from: [docs/ENV_REFERENCE.md](docs/ENV_REFERENCE.md). Only
 
 Documentation: [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md) (brain, roles, limits, failure
 semantics), [docs/CONFIGURATION.md](docs/CONFIGURATION.md) (the two model ids you configure),
+[docs/INTELLIGENCE_LAYER.md](docs/INTELLIGENCE_LAYER.md) (search, graph analytics, hygiene,
+playbooks, telemetry, flight recorder), [docs/FEATURE_INVENTORY.md](docs/FEATURE_INVENTORY.md)
+(what this build added and how each item is tested),
 [docs/VERIFICATION_ORCHESTRATION_2026-12.md](docs/VERIFICATION_ORCHESTRATION_2026-12.md) (evidence).
 
 ## Layout

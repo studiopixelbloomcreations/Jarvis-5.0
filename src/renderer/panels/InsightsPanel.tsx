@@ -47,7 +47,7 @@ export default function InsightsPanel({ analytics, health, busy, error, onRefres
             <>
               <div className="metric-grid">
                 <Metric label="Notes" value={String(analytics.nodeCount)} />
-                <Metric label="Connections" value={String(analytics.edgeCount)} />
+                <Metric label="Unique links" value={String(analytics.edgeCount)} />
                 <Metric label="Density" value={pct(analytics.density)} />
                 <Metric label="Components" value={`${analytics.components}`} hint={`largest ${analytics.largestComponent}`} />
                 <Metric label="Communities" value={String(communities.length)} />

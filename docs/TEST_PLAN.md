@@ -78,3 +78,15 @@ so — it never reports a pass it did not observe.
 | Full pipeline through HTTP | `scripts/e2e-orchestration.mjs` | VERIFIED — 23/23 |
 | Live model id verification and delegation contract | `tests/brain.test.ts`; `scripts/verify-brain.mjs` | VERIFIED (catalogue check); real audio CONFIGURATION_REQUIRED |
 | Real NVIDIA inference / real Live audio | requires `JARVIS_NIM_API_KEY` / `JARVIS_GEMINI_API_KEY` | NOT RUN — no keys on this machine, reported honestly |
+
+## Intelligence layer (December 2026)
+
+| Suite | Coverage | Result |
+|---|---|---|
+| `tests/insight.test.ts` | pure graph analytics, percentile and timeline ordering; API search, analytics, hygiene, performance, playbooks, timeline, observability | VERIFIED — 14 tests |
+| `tests/socket.test.ts` | replaceable WebSocket frame handler (stale-closure regression) | VERIFIED — 2 tests |
+| `tests/ui/intelligence.test.tsx` | palette, insights sheet, systems sheet, workshop flight recorder, evolution tabs | VERIFIED — 7 tests |
+| `tests/knowledge-bom.test.ts` | UTF-8 BOM indexing, front matter and wikilink resolution | VERIFIED — 1 test (proven to fail without the fix) |
+
+Full suite after the upgrade: 29 files / 217 tests passing (`npm test`), strict typecheck clean,
+production build clean. Measured endpoint latency and bundle sizes are in `docs/INTELLIGENCE_LAYER.md`.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import type { Observability } from '../lib/types';
 
@@ -35,23 +35,31 @@ export default function SystemsPanel({ onClose }: Props): JSX.Element {
   const [data, setData] = useState<Observability | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  /** An in-flight sample must not update state after the sheet closes. */
+  const mounted = useRef(true);
 
   const load = useCallback(async () => {
     try {
       const response = await api<Observability>('/api/observability');
+      if (!mounted.current) return;
       setData(response);
       setError(null);
     } catch (err) {
+      if (!mounted.current) return;
       setError((err as Error).message);
     } finally {
-      setLoading(false);
+      if (mounted.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    mounted.current = true;
     void load();
     const timer = setInterval(() => void load(), 5_000);
-    return () => clearInterval(timer);
+    return () => {
+      mounted.current = false;
+      clearInterval(timer);
+    };
   }, [load]);
 
   return (
