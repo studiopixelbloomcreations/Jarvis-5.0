@@ -10,6 +10,7 @@ import SettingsPanel from './panels/SettingsPanel';
 import MemoryPanel from './panels/MemoryPanel';
 import IncidentsPanel from './panels/IncidentsPanel';
 import EvolutionPanel from './panels/EvolutionPanel';
+import TaskResultOverlay from './components/TaskResultOverlay';
 import type { ReactorState } from './components/Reactor';
 import { api, getToken, login, post } from './lib/api';
 import { EventSocket, type ConnectionState } from './lib/ws';
@@ -57,8 +58,13 @@ export default function App(): JSX.Element {
   const [audit, setAudit] = useState<Array<{ ts: string; actor: string; action: string; capability: string | null; target: string | null; decision: string | null; detail: string | null }>>([]);
   const [backups, setBackups] = useState<Array<{ file: string; size: number; createdAt: string }>>([]);
   const [servers, setServers] = useState<McpServerInfo[]>([]);
+  const [resultTaskId, setResultTaskId] = useState<string | null>(null);
 
   const socketRef = useRef<EventSocket | null>(null);
+  /** Tasks submitted from this tab; only these auto-open their result overlay. */
+  const liveTasksRef = useRef<Set<string>>(new Set());
+  /** Tasks whose overlay has already been shown once. */
+  const resultShownRef = useRef<Set<string>>(new Set());
   const reducedMotion = useMemo(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false, []);
 
   const pushActivity = useCallback((line: string) => {
@@ -142,13 +148,20 @@ export default function App(): JSX.Element {
         case 'graph.updated':
           void loadGraph(query, activeCategory);
           break;
-        case 'task.updated':
+        case 'task.updated': {
           void loadTasks();
           setTaskRefresh((n) => n + 1);
-          if (event.payload.status === 'COMPLETE' || event.payload.status === 'BLOCKED' || event.payload.status === 'PARTIAL' || event.payload.status === 'FAILED') {
-            void loadStatus();
+          const terminal = ['COMPLETE', 'BLOCKED', 'PARTIAL', 'FAILED'].includes(event.payload.status);
+          if (terminal) void loadStatus();
+          // A result appears over the galaxy exactly once for work started here.
+          const taskId = event.payload.taskId;
+          if (terminal && liveTasksRef.current.has(taskId) && !resultShownRef.current.has(taskId)) {
+            resultShownRef.current.add(taskId);
+            setPanel(null);
+            setResultTaskId(taskId);
           }
           break;
+        }
         case 'task.event':
           pushActivity(`${event.payload.phase}: ${event.payload.message}`);
           break;
@@ -206,7 +219,9 @@ export default function App(): JSX.Element {
     async (text: string) => {
       try {
         const r = await post<{ taskId: string }>('/api/tasks', { text, source: 'text' });
+        liveTasksRef.current.add(r.taskId);
         setSelectedTask(r.taskId);
+        setResultTaskId(null);
         setPanel('workshop');
         pushActivity(`queued ${r.taskId}`);
         void loadTasks();
@@ -517,6 +532,19 @@ export default function App(): JSX.Element {
         </div>
       )}
 
+      {resultTaskId && (
+        <TaskResultOverlay
+          taskId={resultTaskId}
+          onClose={() => setResultTaskId(null)}
+          onOpenWorkshop={(id) => {
+            setResultTaskId(null);
+            setSelectedTask(id);
+            setPanel('workshop');
+            setTaskRefresh((n) => n + 1);
+          }}
+        />
+      )}
+
       {panel === 'workshop' && (
         <Workshop
           tasks={tasks}
@@ -525,6 +553,10 @@ export default function App(): JSX.Element {
           refreshKey={taskRefresh}
           onClose={() => setPanel(null)}
           onCancel={(id) => void cancelTask(id)}
+          onOpenResult={(id) => {
+            setResultTaskId(id);
+            setPanel(null);
+          }}
         />
       )}
       {panel === 'apps' && <AppsPanel servers={servers} onRefresh={() => void loadApps()} onClose={() => setPanel(null)} />}

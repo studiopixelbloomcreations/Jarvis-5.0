@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type { Db } from './db.js';
 import type { Env } from './env.js';
 import type { PermissionService } from './permissions.js';
@@ -14,6 +15,8 @@ import { executeAgent } from './agentRuntime.js';
 import type { FailureMemory } from './failures.js';
 import { BrainUnavailableError, NemotronBrain, type BrainPlan, type SpecialistRun } from './brain.js';
 import { getRole } from './roles.js';
+import { ArtifactService } from './artifacts.js';
+import { InventoryService, renderInventoryMarkdown, renderInventorySummary, type CapabilityInventory } from './inventory.js';
 import { bus } from './events.js';
 import { logger, redact } from './logging.js';
 import type {
@@ -28,6 +31,14 @@ import type {
 } from '../../shared/contracts.js';
 
 
+
+const pathExists = (p: string): boolean => {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+};
 
 export interface SubmitInput {
   text: string;
@@ -55,7 +66,9 @@ export class Orchestrator {
     private readonly models: ModelGateway,
     private readonly tools: ToolGateway,
     private readonly brain: NemotronBrain,
-    private readonly failures: FailureMemory
+    private readonly failures: FailureMemory,
+    private readonly artifacts: ArtifactService,
+    private readonly inventory: InventoryService
   ) {
     this.verification = new VerificationService(db, knowledge);
   }
@@ -208,10 +221,25 @@ export class Orchestrator {
           if (run.status === 'DONE') completed.add(run.key);
           else failed.add(run.key);
           if (run.evidenceIds.length) {
-            const out = run.output as { path?: string; noteId?: string; file?: string; title?: string } | undefined;
-            const path = out?.path ?? out?.file;
-            if (path) artifacts.push({ id: `art_${run.key}`, kind: 'file', path, title: run.title, createdAt: new Date().toISOString() });
-            if (out?.noteId) artifacts.push({ id: `art_${run.key}`, kind: 'note', title: out.title ?? run.title, createdAt: new Date().toISOString() });
+            const out = run.output as { path?: string; noteId?: string; file?: string; title?: string; dir?: string } | undefined;
+            const filePath = out?.path ?? out?.file;
+            if (filePath && pathExists(filePath)) {
+              try {
+                artifacts.push(this.artifacts.referenceFile({ id: `art_${taskId}_${run.key}_file`, taskId, stepId: `${taskId}_${run.key}`, filePath, title: run.title, kind: 'file' }));
+              } catch {
+                /* not inside the allowed roots or not a regular file: do not claim an artifact */
+              }
+            }
+            if (out?.noteId) {
+              const note = this.db.getNote(out.noteId);
+              if (note) {
+                try {
+                  artifacts.push(this.artifacts.referenceFile({ id: `art_${taskId}_${run.key}_note`, taskId, stepId: `${taskId}_${run.key}`, filePath: note.path, title: out.title ?? note.title, kind: 'note' }));
+                } catch {
+                  /* note path outside the allowed roots: keep the result text only */
+                }
+              }
+            }
           }
         }
         // Skip dependants of failed steps.
@@ -368,6 +396,9 @@ export class Orchestrator {
       if (spec.kind === 'research_synthesis') {
         return await this.researchSynthesis(taskId, spec, runs, blockers, modelsUsed, run);
       }
+      if (spec.kind === 'capability_inventory') {
+        return await this.inventoryStep(taskId, spec, run);
+      }
       if (!spec.toolId) {
         run.status = 'FAILED';
         run.error = 'No tool bound to this step.';
@@ -412,6 +443,54 @@ export class Orchestrator {
       this.db.updateStep(stepId, { status: 'FAILED', error: run.error, finishedAt: new Date().toISOString() });
       const inc = this.incidents.create({ component: `step:${spec.kind}`, expected: spec.title, observed: 'Step threw', error: run.error, taskId, impact: 'MEDIUM' });
       incidentIds.push(inc.id);
+      return run;
+    }
+  }
+
+  /* ---------------------- live registry inventory -------------------- */
+
+  /**
+   * Reads the assistant's own registries at execution time. This is deliberately
+   * a local step: asking a model what it can do produces plausible fiction, and
+   * indexed notes describe the past, not the capabilities currently loaded.
+   */
+  private async inventoryStep(taskId: string, spec: StepSpec, run: StepRun): Promise<StepRun> {
+    const stepId = `${taskId}_${spec.key}`;
+    try {
+      const inventory = this.inventory.collect();
+      const markdown = renderInventoryMarkdown(inventory);
+      const summary = renderInventorySummary(inventory);
+      run.status = 'DONE';
+      run.output = { inventory, markdown, summary };
+      run.summary = summary;
+      const ev = this.db.addEvidence({
+        id: `evd_${taskId}_${spec.key}_inventory`,
+        taskId,
+        stepId,
+        kind: 'db_readback',
+        title: 'Live capability inventory',
+        body: {
+          generatedAt: inventory.generatedAt,
+          counts: inventory.counts,
+          capabilities: inventory.capabilities.map((c) => ({ id: c.id, state: c.state })),
+          tools: inventory.tools.map((t) => t.id),
+          roles: inventory.roles.map((r) => r.key),
+          agents: inventory.agents.map((a) => ({ id: a.id, origin: a.origin })),
+          skills: inventory.skills.map((s) => s.id),
+          mcp: inventory.mcp.map((s) => ({ id: s.id, status: s.status }))
+        }
+      });
+      run.evidenceIds.push(ev.id);
+      this.db.updateStep(stepId, {
+        status: 'DONE',
+        output: { counts: inventory.counts, generatedAt: inventory.generatedAt },
+        finishedAt: new Date().toISOString()
+      });
+      return run;
+    } catch (err) {
+      run.status = 'FAILED';
+      run.error = redact((err as Error).message);
+      this.db.updateStep(stepId, { status: 'FAILED', error: run.error, finishedAt: new Date().toISOString() });
       return run;
     }
   }
@@ -1089,6 +1168,11 @@ export class Orchestrator {
         parts.push(r?.status === 'DONE' ? String(r.summary) : (r?.error ?? 'The note was not saved.'));
         break;
       }
+      case 'INVENTORY': {
+        const r = runs.find((x) => x.key === 'inventory');
+        parts.push(r?.status === 'DONE' ? String(r.summary) : (r?.error ?? 'The registry inventory could not be read.'));
+        break;
+      }
       case 'RESEARCH': {
         const r = runs.find((x) => x.key === 'synth');
         parts.push(r?.status === 'DONE' ? String((r.output as { text?: string })?.text ?? r.summary) : (r?.error ?? 'Research did not complete.'));
@@ -1143,10 +1227,59 @@ export class Orchestrator {
       startedAt: new Date().toISOString(),
       summary: r.summary
     }));
-    const summary = this.composeSummary(plan, allRuns, status);
+    let finalStatus = status;
+    const summary = this.composeSummary(plan, allRuns, finalStatus);
+
+    // Durable output. A completed task must leave behind something the owner can
+    // reopen, so the report is part of completion rather than a UI afterthought.
+    const artifactFailure = (err: unknown, label: string): void => {
+      const message = redact((err as Error).message);
+      blockers.push({
+        code: 'INTERNAL_DEFECT',
+        message: `${label} could not be stored: ${message}`,
+        requiredAction: 'Check disk space and database integrity. The task result exists, but its artifact is missing.'
+      });
+      const inc = this.incidents.create({
+        component: 'artifact-service',
+        expected: label,
+        observed: 'artifact write failed',
+        error: message,
+        taskId,
+        impact: 'MEDIUM'
+      });
+      incidentIds.push(inc.id);
+      if (finalStatus === 'COMPLETE') finalStatus = 'PARTIAL';
+    };
+
+    const inventoryRun = allRuns.find((r) => r.key === 'inventory' && r.status === 'DONE');
+    const inventoryOutput = inventoryRun?.output as { inventory?: CapabilityInventory; markdown?: string; summary?: string } | undefined;
+    if (inventoryOutput?.inventory && inventoryOutput.markdown) {
+      try {
+        artifacts.push(...this.artifacts.createInventory(taskId, inventoryOutput.inventory, inventoryOutput.markdown, inventoryOutput.summary ?? summary, `${taskId}_inventory`));
+      } catch (err) {
+        artifactFailure(err, 'The capability inventory');
+      }
+    }
+
+    try {
+      artifacts.push(this.artifacts.createReport({
+        taskId,
+        requestText,
+        status: finalStatus,
+        summary,
+        runs: allRuns,
+        evidence,
+        gates: gateResults,
+        blockers,
+        artifacts
+      }));
+    } catch (err) {
+      artifactFailure(err, 'The task report');
+    }
+
     const result: TaskResult = {
       taskId,
-      status,
+      status: finalStatus,
       requestSummary: requestText.slice(0, 300),
       completedItems,
       incompleteItems,
@@ -1160,27 +1293,27 @@ export class Orchestrator {
       spokenSummary: summary,
       completedAt: new Date().toISOString()
     };
-    this.db.setTaskStatus(taskId, status, { result, completed: true });
-    if (status !== 'COMPLETE') {
+    this.db.setTaskStatus(taskId, finalStatus, { result, completed: true });
+    if (finalStatus !== 'COMPLETE') {
       const failedSteps = allRuns.filter((r) => r.status !== 'DONE' && r.status !== 'SKIPPED');
       const failure = this.failures.record({
         taskId,
         category: blockers.some((b) => b.code === 'GATE_FAILED') ? 'VERIFICATION' : failedSteps.length ? 'AGENT_FAILURE' : 'UNKNOWN',
-        message: blockers[0]?.message ?? `Task ended ${status}.`,
+        message: blockers[0]?.message ?? `Task ended ${finalStatus}.`,
         context: { blockers: blockers.map((b) => b.code), steps: failedSteps.map((s) => `${s.key}:${s.status}:${s.error ?? ''}`.slice(0, 200)) },
         expected: 'COMPLETE',
-        actual: status,
+        actual: finalStatus,
         toolOrSkill: failedSteps[0]?.key ?? null
       });
       this.failures.annotate(failure.id, { rootCause: blockers[0]?.message ?? 'unresolved' });
       // Retry only what is retryable; an escalated verdict is left for the owner.
-      if (this.recovery && status !== 'CANCELLED') this.recovery.enqueue(taskId, failedSteps[0]?.key ?? null, failure);
+      if (this.recovery && finalStatus !== 'CANCELLED') this.recovery.enqueue(taskId, failedSteps[0]?.key ?? null, failure);
     }
     this.db.addMessage(`conv_${taskId}`, 'user', requestText);
-    this.db.addMessage(`conv_${taskId}`, 'assistant', summary, { taskId, status });
-    bus.publish({ type: 'task.updated', payload: { taskId, status } });
-    bus.publish({ type: 'task.event', payload: { taskId, phase: status, message: summary, at: new Date().toISOString() } });
-    logger.info('task finalised', { taskId, status, gates: gateResults.map((g) => `${g.gate}:${g.status}`) });
+    this.db.addMessage(`conv_${taskId}`, 'assistant', summary, { taskId, status: finalStatus });
+    bus.publish({ type: 'task.updated', payload: { taskId, status: finalStatus } });
+    bus.publish({ type: 'task.event', payload: { taskId, phase: finalStatus, message: summary, at: new Date().toISOString() } });
+    logger.info('task finalised', { taskId, status: finalStatus, artifacts: artifacts.length, gates: gateResults.map((g) => `${g.gate}:${g.status}`) });
     return result;
   }
 

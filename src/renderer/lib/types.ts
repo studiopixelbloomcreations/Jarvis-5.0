@@ -1,4 +1,6 @@
 import type {
+  ArtifactDetail,
+  ArtifactRef,
   CapabilityInfo,
   EvidenceRef,
   GraphSnapshot,
@@ -56,6 +58,8 @@ export interface TaskDetail {
 }
 
 export type {
+  ArtifactDetail,
+  ArtifactRef,
   CapabilityInfo,
   EvidenceRef,
   GraphSnapshot,

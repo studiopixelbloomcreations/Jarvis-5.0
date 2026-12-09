@@ -32,6 +32,7 @@ export type StepKind =
   | 'screenshot'
   | 'backup'
   | 'research_synthesis'
+  | 'capability_inventory'
   | 'model_answer'
   | 'brain_orchestrate';
 
@@ -67,7 +68,7 @@ export interface Plan {
   risk: 'READ_ONLY' | 'SAFE_REVERSIBLE' | 'SENSITIVE' | 'HIGH_IMPACT';
   criteria: Criterion[];
   steps: StepSpec[];
-  answerKind: 'SEARCH' | 'CHAT' | 'MEMORY' | 'NOTE' | 'TELEMETRY' | 'CALC' | 'REMINDER' | 'INDEX' | 'FILE' | 'SHELL' | 'WEB' | 'LAUNCH' | 'BACKUP' | 'RESEARCH' | 'CLARIFY' | 'UNSUPPORTED' | 'AGENT';
+  answerKind: 'SEARCH' | 'CHAT' | 'MEMORY' | 'NOTE' | 'TELEMETRY' | 'CALC' | 'REMINDER' | 'INDEX' | 'FILE' | 'SHELL' | 'WEB' | 'LAUNCH' | 'BACKUP' | 'RESEARCH' | 'INVENTORY' | 'CLARIFY' | 'UNSUPPORTED' | 'AGENT';
   needsModel: boolean;
 }
 
@@ -85,6 +86,30 @@ const STARTS_AS_QUESTION = /^(what|why|how|when|where|which|who|whose|does|do|di
  * web research) are matched before this rule, and questions never reach it.
  */
 const AGENT_TASK_VERB = /\b(build|implement|refactor|debug|fix|design|migrate|optimi[sz]e|integrate|audit|review|compare|analy[sz]e|draft|compose|write|create|plan|scaffold|prototype|port|upgrade|document|automate)\b/;
+
+/**
+ * Requests that ask for the assistant's own registries. These must be answered by
+ * reading the live registries, never by a knowledge-base search: an indexed note
+ * is not the source of truth for what this process can actually execute.
+ *
+ * The patterns are deliberately narrow (an explicit list/show/what phrasing plus
+ * a registry noun) so ordinary questions such as "what skills do I need for X"
+ * still go to the knowledge path.
+ */
+const INVENTORY_REQUEST = [
+  /\b(?:list|show|enumerate|inventory|report on|give me|display)\b[^.!?]{0,60}\b(?:capabilit(?:y|ies)|tools?|skills?|agents?|roles?|mcp servers?|registr(?:y|ies)|catalogue)\b/i,
+  /\bwhat\s+(?:capabilit(?:y|ies)|tools?|skills?|agents?|roles?)\s+(?:do you|are|have you)\b/i,
+  /\b(?:capability|tool|skill|agent|role)\s+(?:registry|inventory|catalogue)\b/i,
+  /\bwhat can you (?:do|actually do)\b/i
+];
+
+export function isInventoryRequest(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  // A question about how to do something is knowledge work, not a registry read.
+  if (/^(how|why|when|where|who)\b/i.test(t)) return false;
+  return INVENTORY_REQUEST.some((re) => re.test(t));
+}
 
 export function startsAsQuestion(text: string): boolean {
   return STARTS_AS_QUESTION.test(text.trim().toLowerCase());
@@ -123,9 +148,11 @@ export function classify(text: string): { intent: string; risk: Plan['risk'] } {
    * never reached the model at all. Status must be requested explicitly now.
    */
   if (isSmallTalk(t)) return { intent: 'chat.smalltalk', risk: 'READ_ONLY' };
+  if (isInventoryRequest(text)) return { intent: 'capability.inventory', risk: 'READ_ONLY' };
   if (/(system status|status report|diagnostics|system health|host status|resource usage|how are you performing)/.test(t)) return { intent: 'system.telemetry', risk: 'READ_ONLY' };
   if (/(find|search|look for|what do you know about|tell me about).*(note|brain|knowledge|memory|document)/.test(t) || /^(search|find)\b/.test(t)) return { intent: 'knowledge.search', risk: 'READ_ONLY' };
-  if (/(list files|show files|ls )/.test(t)) return { intent: 'fs.list', risk: 'READ_ONLY' };
+  // Word-boundary “ls”: without it, any word ending in “ls” + space ("tools in my workflow") matched.
+  if (/\b(?:list files|show files|ls)\b/.test(t)) return { intent: 'fs.list', risk: 'READ_ONLY' };
   if (!question && /(save|create|add)\s+(a\s+)?note/.test(t)) return { intent: 'note.create', risk: 'SAFE_REVERSIBLE' };
   if (/(stop|cancel|abort)/.test(t)) return { intent: 'task.cancel', risk: 'SAFE_REVERSIBLE' };
   // Work requests (imperatives that ask for something to be produced) are handed
@@ -327,6 +354,22 @@ export function buildPlan(text: string, opts: { contextQueries?: string[]; viaBr
       criteria: [{ id: 'c1', text: 'The note is persisted and indexed in the galaxy', check: { type: 'note_exists', ref: 'note' } }],
       steps: [step({ key: 'note', kind: 'note_create', agentId: 'A25', title: 'Create note', toolId: 'note.create', input: { text: body, category: 'Captures' }, dependsOn: [], executor: 'local', profileId: 'local' })],
       answerKind: 'NOTE',
+      needsModel: false
+    };
+  }
+
+  if (intent === 'capability.inventory') {
+    return {
+      intent,
+      risk,
+      criteria: [
+        { id: 'c1', text: 'Every live registry (capabilities, tools, roles, agents, skills, MCP) is read at execution time', check: { type: 'step_ok', ref: 'inventory' } },
+        { id: 'c2', text: 'The result contains real registry counts rather than a hardcoded list', check: { type: 'output_contains', ref: 'inventory', value: '"counts"' } }
+      ],
+      steps: [
+        step({ key: 'inventory', kind: 'capability_inventory', agentId: 'A02', title: 'Read live capability registries', dependsOn: [], executor: 'local', profileId: 'local' })
+      ],
+      answerKind: 'INVENTORY',
       needsModel: false
     };
   }

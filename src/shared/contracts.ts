@@ -100,12 +100,30 @@ export interface AgentRunSummary {
   summary?: string;
 }
 
+/**
+ * Kinds a task artifact can have. `file` and `note` point at something the
+ * owner already has; the other kinds are durable generated documents whose
+ * content is stored in the artifacts table and served by /api/artifacts/:id.
+ */
+export type ArtifactKind = 'file' | 'note' | 'memory' | 'report' | 'markdown' | 'json' | 'code' | 'table' | 'text';
+
 export interface ArtifactRef {
   id: string;
-  kind: 'file' | 'note' | 'memory' | 'report' | 'markdown';
-  path?: string;
+  taskId: string;
+  stepId?: string;
+  kind: ArtifactKind;
   title: string;
+  /** MIME type of the stored content (or of the referenced file). */
+  mime: string;
+  byteSize: number;
   createdAt: string;
+  path?: string;
+}
+
+/** An artifact plus the full content needed to render it in the overlay. */
+export interface ArtifactDetail extends ArtifactRef {
+  content: string;
+  checksum: string;
 }
 
 export interface TaskResult {
