@@ -62,9 +62,9 @@ describe('AGT — a reasoning model that returns no answer text', () => {
       });
 
       expect(result.ok).toBe(true);
-      // First attempt at the default budget, then the same request with a bigger one.
-      expect(budgets[0]).toBe(1200);
-      expect(budgets[1]).toBeGreaterThan(1200);
+      // The decision starts at a reasoning-sized budget (2400) and a retry escalates further.
+      expect(budgets[0]).toBe(2400);
+      expect(budgets[1]).toBeGreaterThan(2400);
       expect(result.traces.at(0)?.status).toBe('OK');
     } finally {
       ctx.dispose();

@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T07:03:13.662Z",
+  "at": "2026-12-09T15:01:05.539Z",
   "base": "http://localhost:4173/api",
   "pass": 30,
   "fail": 0,
@@ -9,13 +9,13 @@
       "id": "S01",
       "label": "failure memory is queryable",
       "pass": true,
-      "detail": "20 record(s), stats={\"total\":20,\"unresolved\":20,\"recurring\":5,\"byCategory\":[{\"category\":\"SKILL_FAILURE\",\"count\":10},{\"category\":\"PERMISSION\",\"count\":4},{\"category\":\"TOOL_ERROR\",\"count\":3},{\"category\":\"AGENT_FAILURE\",\"count\":3}]}"
+      "detail": "72 record(s), stats={\"total\":72,\"unresolved\":64,\"recurring\":31,\"byCategory\":[{\"category\":\"TOOL_ERROR\",\"count\":26},{\"category\":\"VERIFICATION\",\"count\":17},{\"category\":\"AGENT_FAILURE\",\"count\":12},{\"category\":\"MODEL_ERROR\",\"count\":7},{\"category\":\"SKILL_FAILURE\",\"count\":4},{\"category\":\"PERMISSION\",\"count\":4},{\"category\":\"UNKNOWN\",\"count\":1},{\"category\":\"TOOL_SELECTION\",\"count\":1}]}"
     },
     {
       "id": "S02",
       "label": "failures carry a root cause or explain its absence",
       "pass": true,
-      "detail": "7 annotated"
+      "detail": "40 annotated"
     },
     {
       "id": "S03",
@@ -27,7 +27,7 @@
       "id": "S04",
       "label": "recurrence is detected rather than duplicated blindly",
       "pass": true,
-      "detail": "5 recurring, 20 unresolved"
+      "detail": "31 recurring, 64 unresolved"
     },
     {
       "id": "S05",
@@ -45,13 +45,13 @@
       "id": "S07",
       "label": "an owner can create an agent",
       "pass": true,
-      "detail": "agent_cdb00bab-e"
+      "detail": "agent_a8225936-0"
     },
     {
       "id": "S08",
       "label": "a parent agent can spawn a subagent",
       "pass": true,
-      "detail": "agent_0a9152dc-2"
+      "detail": "agent_09397b17-c"
     },
     {
       "id": "S09",
@@ -69,7 +69,7 @@
       "id": "S11",
       "label": "duplicate names under the same parent are rejected",
       "pass": true,
-      "detail": "An agent named \"Coordinator 1796713386976\" already exists under that parent."
+      "detail": "An agent named \"Coordinator 1796828453773\" already exists under that parent."
     },
     {
       "id": "S12",
@@ -105,7 +105,7 @@
       "id": "S17",
       "label": "agent statistics count real tool calls",
       "pass": true,
-      "detail": "{\"runs\":1,\"completed\":1,\"failed\":0,\"toolCalls\":2,\"lastRunAt\":\"2026-12-08T07:03:07.006Z\",\"lastError\":null}"
+      "detail": "{\"runs\":1,\"completed\":1,\"failed\":0,\"toolCalls\":2,\"lastRunAt\":\"2026-12-09T15:00:53.912Z\",\"lastError\":null}"
     },
     {
       "id": "S18",
@@ -117,7 +117,7 @@
       "id": "S19",
       "label": "a skill is built through the lifecycle",
       "pass": true,
-      "detail": "status=VERIFIED id=skl_4bc875c9-2"
+      "detail": "status=VERIFIED id=skl_af97c086-9"
     },
     {
       "id": "S20",
@@ -129,7 +129,7 @@
       "id": "S21",
       "label": "an unpublished skill refuses to run",
       "pass": true,
-      "detail": "Skill \"Write marker 1796713393620\" is VERIFIED; only a PUBLISHED skill may run."
+      "detail": "Skill \"Write marker 1796828465406\" is VERIFIED; only a PUBLISHED skill may run."
     },
     {
       "id": "S22",
@@ -165,7 +165,7 @@
       "id": "S27",
       "label": "recovery records are durable and queryable",
       "pass": true,
-      "detail": "2 record(s), stats={\"total\":2,\"pending\":0,\"recovered\":0,\"escalated\":2,\"failed\":0}"
+      "detail": "16 record(s), stats={\"total\":16,\"pending\":0,\"recovered\":2,\"escalated\":14,\"failed\":0}"
     },
     {
       "id": "S28",
@@ -177,13 +177,13 @@
       "id": "S29",
       "label": "every recovery reports an honest terminal state",
       "pass": true,
-      "detail": "2 in flight/terminal"
+      "detail": "16 in flight/terminal"
     },
     {
       "id": "S30",
       "label": "transparency endpoint aggregates everything",
       "pass": true,
-      "detail": "{\"f\":23,\"a\":20,\"s\":18,\"r\":2}"
+      "detail": "{\"f\":75,\"a\":20,\"s\":9,\"r\":16}"
     }
   ]
 }

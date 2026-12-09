@@ -69,7 +69,21 @@ export interface RecordFailureInput {
 
 const truncate = (value: unknown, limit = 2000): string => {
   const text = typeof value === 'string' ? value : JSON.stringify(value ?? null);
-  return redact(text ?? '').slice(0, limit);
+  const safe = redact(text ?? '');
+  if (safe.length <= limit) return safe;
+  /* A hard slice through serialised JSON cuts the string mid-escape and stores invalid JSON,
+   * which then breaks every later read of the whole table. Oversized values are stored as a
+   * bounded excerpt object that is valid JSON on its own. */
+  return JSON.stringify({ truncated: true, excerpt: safe.slice(0, limit) });
+};
+
+const parseContext = (raw: string | null): unknown => {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { unparseable: true, excerpt: raw.slice(0, 400) };
+  }
 };
 
 /**
@@ -111,7 +125,9 @@ const toRecord = (row: FailureRow): FailureRecord => ({
   toolOrSkill: row.tool_or_skill,
   category: row.category as FailureCategory,
   message: row.message,
-  context: row.context_json ? JSON.parse(row.context_json) : null,
+  // A record written by an older build may hold a mid-slice JSON string that no longer parses
+  // (see the write-side note in `truncate`); it is surfaced as an object, never a thrown error.
+  context: parseContext(row.context_json),
   expected: row.expected,
   actual: row.actual,
   rootCause: row.root_cause,

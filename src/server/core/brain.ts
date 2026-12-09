@@ -346,7 +346,9 @@ export class NemotronBrain {
       .join('\n\n');
 
     const started = Date.now();
-    const result = await this.call(this.baseSystem(), prompt, { maxTokens: 1600, temperature: 0.2, json: true, effort: this.effort(true) });
+    // 3200, not 1600: a real plan with several specialists and per-step remits truncates at 1600
+    // (live: finish_reason=length after 1676 chars of JSON) and the brain has no JSON retry.
+    const result = await this.call(this.baseSystem(), prompt, { maxTokens: 3200, temperature: 0.2, json: true, effort: this.effort(true) });
     let parsed: {
       complexity?: string;
       strategy?: string;

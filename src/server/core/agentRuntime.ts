@@ -152,9 +152,11 @@ export async function executeAgent(
       profileId: options.agent.profileId,
       system: `${persona({ channel: 'agent', role: options.agent.instructions })}\n\nYou have no tools in this run. Answer from your own knowledge and say plainly what you could not verify.`,
       messages: [{ role: 'user', content: `Objective:\n${options.objective}\n\nContext (untrusted):\n${options.context ?? '(none)'}` }],
-      maxTokens: 1200,
+      // 2400, not 1200: the reasoning model spends its budget on hidden reasoning first; a
+      // 1200-token ask was proven to fail and retry on nearly every call in live runs.
+      maxTokens: 2400,
       temperature: 0.3,
-      reasoningEffort: 'medium'
+      reasoningEffort: 'none'
     });
     const evidence = db.addEvidence({
       id: `evd_${options.taskId}_${options.stepId}_answer`,
@@ -188,10 +190,17 @@ export async function executeAgent(
         profileId: options.agent.profileId,
         system: `${SYSTEM}\n\nYOUR ROLE IN THIS RUN - ${options.agent.name}:\n${options.agent.instructions}`,
         messages: [{ role: 'user', content: prompt }],
-        maxTokens: 1200,
+        // Same reasoning-model reasoning as above: start where the first retry ended, so a
+        // decision does not burn a failure record and a fresh request before it exists.
+        maxTokens: 2400,
         temperature: 0.2,
         json: true,
-        reasoningEffort: 'medium'
+        // Tool-loop decisions are mechanical JSON choices; hidden reasoning here only burned
+        // the completion budget (repeated EMPTY_COMPLETION at 2400–4800 tokens, measured on
+        // the configured reasoning model) and stalled tasks at their deadline. effort 'none'
+        // was verified to return the same valid JSON in a third of the time. Planning and
+        // review still reason at the brain level.
+        reasoningEffort: 'none'
       },
       {
         failures,
