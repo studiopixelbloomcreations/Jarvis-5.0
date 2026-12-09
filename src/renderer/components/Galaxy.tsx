@@ -70,52 +70,111 @@ function baseNodeColor(
   return out.copy(entry.color).multiplyScalar(0.32);
 }
 
-/** Deterministic clustered layout — no array index is ever used as identity. */
+/**
+ * Deterministic district layout — no array index is ever used as identity.
+ *
+ * The old layout scattered every category around one small sphere and then ran link relaxation over
+ * the whole graph, which pulled all ten categories into a single illegible clump. Each category is
+ * now its own district: a fibonacci point on a shell whose radius grows with the total population,
+ * with the district's own nodes spread on a disc whose size follows the square root of its count.
+ * Bigger clusters get more room; small ones stay compact; districts do not overlap.
+ *
+ * Everything is seeded from the node id and category name, so the same knowledge produces the same
+ * sky on every launch - motion is added later, layout is stable.
+ */
 function layoutNodes(nodes: GraphNode[], edges: GraphEdge[], categories: string[], forces: { repel: number; linkLength: number }): NodeLayout[] {
   const rand = seededRandom(1337);
-  const centers = new Map<string, THREE.Vector3>();
+  const counts = new Map<string, number>();
+  for (const node of nodes) counts.set(node.category, (counts.get(node.category) ?? 0) + 1);
   const clusterCount = Math.max(categories.length, 1);
-  categories.forEach((cat, i) => {
-    const golden = Math.PI * (3 - Math.sqrt(5));
-    const y = clusterCount === 1 ? 0 : 1 - (i / (clusterCount - 1)) * 2;
+  const total = Math.max(nodes.length, 1);
+
+  // District centres on a fibonacci sphere, ordered by population so the largest districts sit
+  // nearest the equator where the camera looks first.
+  const ordered = [...categories].sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0));
+  // Compact enough that the whole sky fits in frame without the camera clamping, big enough that ten
+  // districts stay distinct. Population, not a constant, sets the scale.
+  const shellRadius = 96 + Math.sqrt(total) * 11 + forces.repel * 0.5;
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  const centers = new Map<string, { center: THREE.Vector3; radius: number; count: number }>();
+  ordered.forEach((cat, i) => {
+    const y = clusterCount === 1 ? 0 : 1 - (i / (clusterCount - 1)) * 1.55;
     const r = Math.sqrt(Math.max(0, 1 - y * y));
     const theta = golden * i;
-    const spread = 112 + forces.repel * 1.05;
-    centers.set(cat, new THREE.Vector3(Math.cos(theta) * r * spread, y * spread * 0.62, Math.sin(theta) * r * spread));
+    const count = counts.get(cat) ?? 0;
+    // A district's own extent follows its population, not a fixed jitter: 9 notes and 40 notes
+    // should not occupy the same area.
+    const districtRadius = 16 + Math.sqrt(count) * 9;
+    centers.set(cat, {
+      center: new THREE.Vector3(Math.cos(theta) * r * shellRadius, y * shellRadius * 0.75, Math.sin(theta) * r * shellRadius),
+      radius: districtRadius,
+      count
+    });
   });
-  const fallback = new THREE.Vector3(0, 0, 0);
-  const byId = new Map<string, NodeLayout>();
 
+  const byId = new Map<string, NodeLayout>();
+  const fallback = { center: new THREE.Vector3(), radius: 40, count: 0 };
+
+  // Group nodes per district so the intra-district spiral is deterministic per category.
+  const grouped = new Map<string, GraphNode[]>();
   for (const node of nodes) {
-    const center = centers.get(node.category) ?? fallback;
-    const jitter = 36 + rand() * 40;
-    const position = center
-      .clone()
-      .add(new THREE.Vector3((rand() - 0.5) * jitter * 2, (rand() - 0.5) * jitter * 1.5, (rand() - 0.5) * jitter * 2));
-    const radius = 1.7 + Math.min(5.2, Math.sqrt(node.degree + 1) * 1.3);
-    byId.set(node.id, {
-      node,
-      position,
-      color: new THREE.Color(categoryColor(node.category, categories)),
-      radius
+    if (!grouped.has(node.category)) grouped.set(node.category, []);
+    grouped.get(node.category)!.push(node);
+  }
+
+  for (const [cat, list] of grouped) {
+    const district = centers.get(cat) ?? fallback;
+    // Hubs first: the anchors sit near the district centre, leaves orbit outward.
+    const sorted = [...list].sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+    sorted.forEach((node, i) => {
+      const n = sorted.length;
+      // Sunflower spiral inside the district disc: even coverage, no visible rows or rings.
+      const ring = Math.sqrt((i + 0.5) / Math.max(n, 1));
+      const angle = i * 2.399963229728653; // golden angle in radians
+      const wobble = 0.82 + rand() * 0.36;
+      const spread = district.radius * ring * wobble;
+      const lift = (1 - ring) * district.radius * 0.34; // centre raised slightly: hubs sit in front
+      byId.set(node.id, {
+        node,
+        position: new THREE.Vector3(
+          district.center.x + Math.cos(angle) * spread,
+          district.center.y + lift + (rand() - 0.5) * district.radius * 0.18,
+          district.center.z + Math.sin(angle) * spread
+        ),
+        color: new THREE.Color(categoryColor(node.category, categories)),
+        radius: 2.2 + Math.min(5.6, Math.sqrt(node.degree + 1) * 1.45)
+      });
     });
   }
 
-  // A few link-relaxation passes so connected notes drift together.
-  const passes = 26;
-  for (let p = 0; p < passes; p += 1) {
+  /*
+   * Light link relaxation, anchored to each district so it can never merge districts: an edge pulls
+   * two connected notes together, but the district centre pulls every node back with more force the
+   * further it strays. Two passes; deterministic; O(edges).
+   */
+  const desired = 14 + forces.linkLength * 0.28;
+  for (let pass = 0; pass < 2; pass += 1) {
     for (const edge of edges) {
       const a = byId.get(edge.source);
       const b = byId.get(edge.target);
       if (!a || !b) continue;
+      if (a.node.category !== b.node.category) continue; // cross-district links stay visual, not structural
       const delta = b.position.clone().sub(a.position);
       const dist = delta.length() || 0.001;
-      const desired = 20 + forces.linkLength * 0.45;
-      const correction = delta.multiplyScalar(((dist - desired) / dist) * 0.06);
+      const correction = delta.multiplyScalar(((dist - desired) / dist) * 0.05);
       a.position.add(correction);
       b.position.sub(correction);
     }
   }
+  for (const entry of byId.values()) {
+    const district = centers.get(entry.node.category);
+    if (!district) continue;
+    const offset = entry.position.clone().sub(district.center);
+    const len = offset.length();
+    const limit = district.radius * 1.15;
+    if (len > limit) entry.position.copy(district.center).add(offset.multiplyScalar(limit / len));
+  }
+
   return [...byId.values()];
 }
 
@@ -220,7 +279,7 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x03060b, 0.0014);
+    scene.fog = new THREE.FogExp2(0x03060b, 0.00082);
 
     // Background starfield: deterministic, additive, confined to this scene.
     const starCount = props.lowPower ? 220 : 520;
@@ -319,21 +378,27 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     const glowLayer = new THREE.Points(glowGeometry, glowMaterial);
     scene.add(glowLayer);
 
-    // Edges
+    /*
+     * Edges, weighted by meaning. A link inside a district is structure and is drawn clearly; a link
+     * that crosses districts is a connection and is drawn faintly. Previously every edge had the same
+     * brightness, which turned ten districts into one grey tangle of long chords.
+     */
     const positions = new Float32Array(props.edges.length * 6);
     const colors = new Float32Array(props.edges.length * 6);
+    const intra = new THREE.Color(0x3fd0e6).multiplyScalar(0.55);
+    const cross = new THREE.Color(0x2a7d92).multiplyScalar(0.16);
     props.edges.forEach((edge, i) => {
       const a = layout[indexOf.get(edge.source) ?? -1];
       const b = layout[indexOf.get(edge.target) ?? -1];
       if (!a || !b) return;
       positions.set([a.position.x, a.position.y, a.position.z, b.position.x, b.position.y, b.position.z], i * 6);
-      const c = new THREE.Color(0x2aa8c0);
+      const c = a.node.category === b.node.category ? intra : cross;
       colors.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6);
     });
     const edgeGeometry = new THREE.BufferGeometry();
     edgeGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     edgeGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    const edgeMaterial = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.13, blending: THREE.AdditiveBlending });
+    const edgeMaterial = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.26, blending: THREE.AdditiveBlending });
     scene.add(new THREE.LineSegments(edgeGeometry, edgeMaterial));
 
     // Path highlight line (reused for tracing)
@@ -423,12 +488,14 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     const bounds = new THREE.Box3();
     layout.forEach((entry) => bounds.expandByPoint(entry.position));
     const size = bounds.getSize(new THREE.Vector3()).length() || 200;
-    cameraState.current.distance = Math.min(1500, Math.max(200, size * 0.82));
+    cameraState.current.distance = Math.min(1500, Math.max(200, size * 0.6));
 
     let frames = 0;
     let lastStat = performance.now();
     let drawAccum = 0;
     let running = true;
+    let slowSeconds = 0;
+    let degraded = false;
 
     const render = (): void => {
       if (!running || stateRef.current?.disposed) return;
@@ -522,6 +589,20 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
         frames = 0;
         drawAccum = 0;
         lastStat = now;
+
+        /*
+         * Adaptive tier. Measured, not assumed: after two consecutive slow seconds the renderer drops
+         * to 1x pixel ratio and hides captions, which is the difference between a usable graph and a
+         * stuttering one on a modest machine. It never silently claims a higher quality than it draws.
+         */
+        if (fps < 24) slowSeconds += 1;
+        else slowSeconds = 0;
+        if (slowSeconds >= 2 && !degraded) {
+          degraded = true;
+          renderer.setPixelRatio(1);
+          renderer.setSize(host.clientWidth || width, host.clientHeight || height, false);
+          for (const label of labels) label.visible = false;
+        }
       }
       requestAnimationFrame(render);
     };

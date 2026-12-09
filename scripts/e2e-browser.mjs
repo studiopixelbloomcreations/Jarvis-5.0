@@ -134,9 +134,19 @@ if (box) {
   for (let gy = 1; gy <= 9 && !selectedTitle; gy++) {
     for (let gx = 1; gx <= 11 && !selectedTitle; gx++) {
       await page.mouse.click(box.x + (box.width * gx) / 12, box.y + (box.height * gy) / 10);
-      await page.waitForTimeout(140);
+      /*
+       * Poll for the inspector instead of sleeping a fixed 140ms. The graph re-renders on a software
+       * rasteriser in CI, and a fixed sleep turned a working selection into a flaky failure. The check
+       * itself is unchanged: a node is only "selected" when the inspector names it.
+       */
       const heading = page.locator('.inspector h3').first();
-      if (await heading.count()) selectedTitle = (await heading.textContent({ timeout: 1000 }).catch(() => '') ?? '').trim() || null;
+      for (let wait = 0; wait < 6 && !selectedTitle; wait++) {
+        if (await heading.count()) {
+          const text = (await heading.textContent({ timeout: 500 }).catch(() => '') ?? '').trim();
+          if (text) selectedTitle = text;
+        }
+        if (!selectedTitle) await page.waitForTimeout(110);
+      }
     }
   }
 }
