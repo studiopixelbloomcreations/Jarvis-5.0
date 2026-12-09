@@ -14,7 +14,7 @@ Last updated: session 1 (2026-12-09).
 | 1 — Backup | **PASS** | `JARVIS_PRE_GOD_MODE_BACKUP` at `103f9ad`; `npm run verify:backup` → checksums, git bundle, database integrity (40 tables) all PASS; rollback runbook in `docs/GOD_MODE_BACKUP_AND_ROLLBACK.md` |
 | 2 — Implementation | IN PROGRESS | see the ledger below; no production placeholders introduced |
 | 3 — Functional verification | IN PROGRESS | vitest 209/209 · e2e-selfevolve 30/0 · e2e-browser 21/0 |
-| 4 — Independent verification | NOT STARTED | the two loops are specified in the directive; a separate verifier pass has not yet been run |
+| 4 — Independent verification | **RUNNER EXISTS, FIRST PASS GREEN** | `npm run verify:independent` → 14 checks, 14 PASS, 0 FAIL, 0 BLOCKED (`docs/verification/independent-run.json`); failures feed the repair loop |
 | 5 — Performance & security | PARTIAL | galaxy frame budget measured (see below); permission paths exercised by tests, no dedicated security sweep yet |
 | 6 — Release | IN PROGRESS | remote `master` = `1544b10` verified via `git ls-remote` after a non-forced push |
 
@@ -74,8 +74,9 @@ Screenshot: `docs/screenshots/overlay/galaxy-districts.png` (and `galaxy-before.
 
 1. Galaxy phase 2: district nebula halos, hover label, search-hit highlighting, tween on relayout,
    graph legend driven by live category counts, performance probe at 400 / 800 synthetic nodes.
-2. Independent verification loop as its own runner (`scripts/verify-independent.mjs`): requirement
-   list → live checks → report, feeding failures back into the repair loop.
+2. ~~Independent verification runner~~ — done (`npm run verify:independent`, 14 live checks). Extend it
+   with browser-level assertions (overlay, orb, galaxy interaction) so the visual layer is verified by
+   the same loop as the backend.
 3. 12 failure injections as an executable suite with a controlled recovery trace.
 4. Skill lifecycle, subagent scale, filesystem permission matrix, provider reliability checks.
 5. Launcher hardening review (`scripts/jarvis.ps1`) against the current build/health contract.
