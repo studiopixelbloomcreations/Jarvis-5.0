@@ -1,15 +1,29 @@
 import { useEffect, useRef } from 'react';
 
-export type ReactorState = 'idle' | 'listening' | 'thinking' | 'executing' | 'verifying' | 'speaking' | 'blocked' | 'offline';
+export type ReactorState =
+  | 'idle'
+  | 'connecting'
+  | 'listening'
+  | 'thinking'
+  | 'executing'
+  | 'verifying'
+  | 'speaking'
+  | 'blocked'
+  | 'error'
+  | 'disconnected'
+  | 'offline';
 
 const STATE_COLOR: Record<ReactorState, string> = {
   idle: '#1f93b0',
+  connecting: '#3fc9de',
   listening: '#35e6ff',
   thinking: '#8b6cff',
   executing: '#2fd8c4',
   verifying: '#ffb020',
   speaking: '#4fe0ff',
   blocked: '#ff8a4c',
+  error: '#ff6b6b',
+  disconnected: '#40515c',
   offline: '#40515c'
 };
 
@@ -20,9 +34,13 @@ interface Props {
   muted: boolean;
   reducedMotion: boolean;
   label: string;
+  /** Click-to-activate: starts (or stops) the real voice session. Absent → display-only. */
+  onActivate?: () => void;
+  /** True while an activation request is in flight; further clicks are ignored. */
+  activating?: boolean;
 }
 
-export default function Reactor({ state, amplitude, muted, reducedMotion, label }: Props): JSX.Element {
+export default function Reactor({ state, amplitude, muted, reducedMotion, label, onActivate, activating }: Props): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef({ state, amplitude, muted, reducedMotion });
   stateRef.current = { state, amplitude, muted, reducedMotion };
@@ -144,12 +162,38 @@ export default function Reactor({ state, amplitude, muted, reducedMotion, label 
     return () => cancelAnimationFrame(raf);
   }, [label]);
 
+  const caption = muted ? 'microphone muted' : state;
+  if (!onActivate) {
+    return (
+      <div className="reactor-card">
+        <canvas ref={canvasRef} className="reactor-canvas" aria-hidden="true" />
+        <div className="reactor-caption" aria-live="polite">
+          {caption}
+        </div>
+      </div>
+    );
+  }
+  // Click-to-activate. A native button keeps keyboard activation (Enter/Space) and
+  // screen-reader support for free; the visual identity is the same canvas, untouched.
+  const action = state === 'listening' || state === 'speaking' ? 'Deactivate' : 'Activate';
   return (
     <div className="reactor-card">
-      <canvas ref={canvasRef} className="reactor-canvas" aria-hidden="true" />
-      <div className="reactor-caption" aria-live="polite">
-        {muted ? 'microphone muted' : state}
-      </div>
+      <button
+        type="button"
+        className="reactor-button"
+        aria-label={`${action} the JARVIS voice session — currently ${caption}`}
+        aria-busy={Boolean(activating)}
+        disabled={Boolean(activating)}
+        title={`${action} voice session`}
+        onClick={() => {
+          if (!activating) onActivate();
+        }}
+      >
+        <canvas ref={canvasRef} className="reactor-canvas" aria-hidden="true" />
+        <span className="reactor-caption" aria-live="polite">
+          {caption}
+        </span>
+      </button>
     </div>
   );
 }

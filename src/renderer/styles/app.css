@@ -255,6 +255,10 @@ input[type='range']::-moz-range-thumb { width: 11px; height: 11px; border: none;
 .reactor-card { padding: 6px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .reactor-canvas { width: 100%; aspect-ratio: 1; display: block; }
 .reactor-caption { font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--dim); }
+/* Click-to-activate wrapper: visually identical to the bare card, but focusable. */
+.reactor-button { all: unset; display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; cursor: pointer; border-radius: var(--radius, 10px); }
+.reactor-button:focus-visible { outline: 2px solid var(--accent, #35e6ff); outline-offset: 4px; }
+.reactor-button:disabled { cursor: progress; }
 .monitoring-bar {
   display: flex; align-items: center; justify-content: space-between;
   gap: 8px; padding: 7px 10px; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase;

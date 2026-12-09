@@ -19,6 +19,8 @@ interface Props {
   onOptions: (o: Props['options']) => void;
   frameStats: { fps: number; drawMs: number } | null;
   connected: boolean;
+  micState: 'idle' | 'requesting' | 'active' | 'denied' | 'error';
+  onOrbActivate: () => void;
 }
 
 export default function RightRail(props: Props): JSX.Element {
@@ -62,6 +64,8 @@ export default function RightRail(props: Props): JSX.Element {
           muted={props.muted}
           reducedMotion={props.reducedMotion}
           label={voiceLabel}
+          onActivate={props.onOrbActivate}
+          activating={props.micState === 'requesting'}
         />
       </section>
 

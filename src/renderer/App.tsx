@@ -246,6 +246,7 @@ export default function App(): JSX.Element {
   };
 
   const onMic = async (): Promise<void> => {
+    if (voice.micState === 'requesting') return;
     if (voice.micState === 'active') {
       voice.stopMic();
       return;
@@ -260,6 +261,21 @@ export default function App(): JSX.Element {
     } catch (e) {
       setToast((e as Error).message);
     }
+  };
+
+  /**
+   * Orb activation. Activation is the real flow: start the backend Live session,
+   * wait for it to actually reach listening, then open the microphone. Deactivation
+   * closes the session as well, not just the local capture.
+   */
+  const onOrbActivate = (): void => {
+    if (voice.micState === 'requesting') return;
+    if (voice.micState === 'active') {
+      voice.stopMic();
+      void post('/api/voice/stop', {}).catch(() => undefined);
+      return;
+    }
+    void onMic();
   };
 
   const onStop = (): void => {
@@ -330,8 +346,26 @@ export default function App(): JSX.Element {
   const runningTask = tasks.find((t) => ['RUNNING', 'PLANNING', 'VERIFYING'].includes(t.status));
   const reactorState: ReactorState = useMemo(() => {
     if (voice.micState === 'denied') return 'blocked';
-    if (status?.voice.state === 'UNCONFIGURED') return 'offline';
-    if (status?.voice.state === 'SPEAKING') return 'speaking';
+    if (voice.micState === 'error') return 'error';
+    if (!status) return 'disconnected';
+    // Backend voice-session states are authoritative; the orb mirrors them.
+    switch (status.voice.state) {
+      case 'CONNECTING':
+      case 'RECONNECTING':
+        return 'connecting';
+      case 'SPEAKING':
+        return 'speaking';
+      case 'LISTENING':
+        return voice.micState === 'active' ? 'listening' : 'connecting';
+      case 'DEGRADED':
+        return 'error';
+      case 'CLOSED':
+        return 'disconnected';
+      case 'UNCONFIGURED':
+        return 'offline';
+      case 'IDLE':
+        break;
+    }
     if (voice.micState === 'active') return 'listening';
     if (runningTask) {
       if (runningTask.status === 'VERIFYING') return 'verifying';
@@ -339,7 +373,7 @@ export default function App(): JSX.Element {
     }
     if (tasks[0] && ['BLOCKED', 'FAILED'].includes(tasks[0].status)) return 'blocked';
     return 'idle';
-  }, [runningTask, status?.voice.state, tasks, voice.micState]);
+  }, [runningTask, status, tasks, voice.micState]);
 
   const statusLine = useMemo(() => {
     const bits: string[] = [];
@@ -479,6 +513,8 @@ export default function App(): JSX.Element {
         onOptions={setOptions}
         frameStats={frameStats}
         connected={connState === 'open'}
+        micState={voice.micState}
+        onOrbActivate={onOrbActivate}
       />
 
       <CommandDock
