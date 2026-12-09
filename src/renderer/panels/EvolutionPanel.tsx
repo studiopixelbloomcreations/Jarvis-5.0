@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../lib/api';
+import type { AgentPerformance, PlaybookReport } from '../lib/types';
 
 /**
  * Evolution panel: the honest window into the self-evolving layer.
@@ -73,10 +74,12 @@ const statusColor = (status: string): string => {
 };
 
 export default function EvolutionPanel({ onClose }: EvolutionPanelProps): JSX.Element {
-  const [tab, setTab] = useState<'agents' | 'skills' | 'failures' | 'recovery'>('agents');
+  const [tab, setTab] = useState<'agents' | 'skills' | 'failures' | 'recovery' | 'performance' | 'playbooks'>('agents');
   const [evolution, setEvolution] = useState<EvolutionPayload | null>(null);
   const [agents, setAgents] = useState<AgentRow[]>([]);
   const [skills, setSkills] = useState<SkillRow[]>([]);
+  const [performance, setPerformance] = useState<AgentPerformance | null>(null);
+  const [playbooks, setPlaybooks] = useState<PlaybookReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [form, setForm] = useState({ name: '', purpose: '', tools: 'fs.list, fs.read' });
@@ -94,6 +97,13 @@ export default function EvolutionPanel({ onClose }: EvolutionPanelProps): JSX.El
       setEvolution(ev);
       setAgents(ag.agents);
       setSkills(sk.skills);
+      // Secondary analytics: a failure here must not blank the core panel.
+      const [pf, pb] = await Promise.all([
+        api<AgentPerformance>('/api/swarm/performance').catch(() => null),
+        api<PlaybookReport>('/api/playbooks').catch(() => null)
+      ]);
+      setPerformance(pf);
+      setPlaybooks(pb);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -177,7 +187,7 @@ export default function EvolutionPanel({ onClose }: EvolutionPanelProps): JSX.El
 
         <div className="sheet-body" style={{ display: 'grid', gap: 14 }}>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-            {(['agents', 'skills', 'failures', 'recovery'] as const).map((name) => (
+            {(['agents', 'skills', 'performance', 'playbooks', 'failures', 'recovery'] as const).map((name) => (
               <button key={name} type="button" className={`btn small ${tab === name ? 'active' : ''}`} style={{ textTransform: 'uppercase', letterSpacing: '0.12em' }} onClick={() => setTab(name)}>
                 {name}
               </button>
@@ -261,6 +271,84 @@ export default function EvolutionPanel({ onClose }: EvolutionPanelProps): JSX.El
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {tab === 'performance' && (
+            <div style={{ display: 'grid', gap: 8 }}>
+              {!performance && <p className="hint">Reading the step ledger…</p>}
+              {performance && (
+                <>
+                  <div className="hint mono" style={{ fontSize: 11 }}>
+                    {performance.totals.agents} agents · {performance.totals.steps} steps · {performance.totals.done} done · {performance.totals.failed} failed
+                  </div>
+                  <div style={{ maxHeight: '52vh', overflowY: 'auto' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
+                      <thead>
+                        <tr style={{ color: 'var(--dim)', textAlign: 'left' }}>
+                          <th style={{ fontWeight: 500 }}>Agent</th>
+                          <th style={{ fontWeight: 500 }}>Name</th>
+                          <th style={{ fontWeight: 500 }}>Steps</th>
+                          <th style={{ fontWeight: 500 }}>Done</th>
+                          <th style={{ fontWeight: 500 }}>Failed</th>
+                          <th style={{ fontWeight: 500 }}>Success</th>
+                          <th style={{ fontWeight: 500 }}>Avg time</th>
+                          <th style={{ fontWeight: 500 }}>Tools</th>
+                          <th style={{ fontWeight: 500 }}>Last active</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {performance.rows.map((row) => (
+                          <tr key={row.agentId} style={{ borderTop: '1px solid rgba(64,120,140,.12)' }}>
+                            <td className="mono">{row.agentId}</td>
+                            <td>{row.name}</td>
+                            <td>{row.steps}</td>
+                            <td>{row.done}</td>
+                            <td style={{ color: row.failed > 0 ? '#ff6b81' : undefined }}>{row.failed}</td>
+                            <td>{Math.round(row.successRate * 100)}%</td>
+                            <td>{row.avgDurationMs === null ? '—' : `${(row.avgDurationMs / 1_000).toFixed(1)} s`}</td>
+                            <td>{row.toolCalls}</td>
+                            <td className="dim">{row.lastActivity ? new Date(row.lastActivity).toLocaleString() : '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {performance.rows.length === 0 && <p className="hint">No step has executed yet, so there is no performance to rank.</p>}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {tab === 'playbooks' && (
+            <div style={{ display: 'grid', gap: 6, maxHeight: '52vh', overflowY: 'auto' }}>
+              <p className="hint">
+                Failure signatures grouped from the durable failure ledger. Only a row with a recorded verification claims a fix;
+                everything else is labelled unverified on purpose.
+              </p>
+              {playbooks && (
+                <div className="hint mono" style={{ fontSize: 11 }}>
+                  {playbooks.totals.signatures} signatures · {playbooks.totals.verified} verified · {playbooks.totals.unresolved} unverified
+                </div>
+              )}
+              {(playbooks?.playbooks ?? []).map((book) => (
+                <div key={book.signature} className="task-card" style={{ cursor: 'default' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                    <strong style={{ fontSize: 12 }}>{book.category}</strong>
+                    <span style={{ fontSize: 10, color: book.verified ? '#3ddc97' : '#ffb454', letterSpacing: '0.08em' }}>
+                      {book.verified ? 'VERIFIED PLAYBOOK' : 'UNVERIFIED — no proven repair'}
+                    </span>
+                  </div>
+                  <div className="hint mono" style={{ fontSize: 10, wordBreak: 'break-all' }}>{book.signature.slice(0, 140)}</div>
+                  <div className="hint" style={{ fontSize: 11 }}>
+                    {book.occurrences} occurrence(s){book.recurring ? ' · recurring' : ''} · last {new Date(book.lastSeen).toLocaleString()}
+                  </div>
+                  {book.rootCause && <div className="hint mono" style={{ fontSize: 10 }}>root cause: {book.rootCause.slice(0, 200)}</div>}
+                  {book.repair && <div className="hint" style={{ fontSize: 10 }}>repair: {book.repair.slice(0, 200)}</div>}
+                  {book.verification && <div className="hint" style={{ fontSize: 10 }}>verified by: {book.verification.slice(0, 200)}</div>}
+                </div>
+              ))}
+              {(playbooks?.playbooks ?? []).length === 0 && <p className="hint">No failure has been recorded, so there is nothing to learn from yet.</p>}
             </div>
           )}
 

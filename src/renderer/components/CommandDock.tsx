@@ -9,7 +9,7 @@ interface Props {
   onStop: () => void;
   voice: VoiceStatus | null;
   statusLine: string;
-  onPanel: (panel: 'workshop' | 'apps' | 'settings' | 'memory' | 'incidents' | 'evolution') => void;
+  onPanel: (panel: ActivePanel) => void;
 }
 
 export default function CommandDock(props: Props): JSX.Element {
@@ -37,7 +37,7 @@ export default function CommandDock(props: Props): JSX.Element {
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKey}
-          placeholder='Ask "remember me…", "good morning", "show…"'
+          placeholder='Ask "remember me…" — ⌘K searches everything'
           aria-label="Command input"
         />
         <div className="dock-actions">
@@ -59,6 +59,12 @@ export default function CommandDock(props: Props): JSX.Element {
           <button type="button" className="circle" title="Evolution — agents, skills, failures, recovery" aria-label="Evolution" onClick={() => props.onPanel('evolution')}>
             ⟳
           </button>
+          <button type="button" className="circle" title="Insights — brain structure and knowledge hygiene" aria-label="Insights" onClick={() => props.onPanel('insights')}>
+            ◇
+          </button>
+          <button type="button" className="circle" title="Systems — measured runtime and ledger telemetry" aria-label="Systems" onClick={() => props.onPanel('systems')}>
+            ▤
+          </button>
           <button type="button" className="circle" title="Settings" aria-label="Settings" onClick={() => props.onPanel('settings')}>
             ⚙
           </button>
@@ -78,4 +84,4 @@ export default function CommandDock(props: Props): JSX.Element {
   );
 }
 
-export type ActivePanel = 'workshop' | 'apps' | 'settings' | 'memory' | 'incidents' | 'evolution';
+export type ActivePanel = 'workshop' | 'apps' | 'settings' | 'memory' | 'incidents' | 'evolution' | 'insights' | 'systems';

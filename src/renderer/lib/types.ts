@@ -74,3 +74,21 @@ export type {
   McpServerInfo,
   AgentInfo
 };
+
+export type {
+  AgentPerformance,
+  AgentPerformanceRow,
+  DuplicateGroup,
+  GateAggregate,
+  GraphAnalytics,
+  GraphBridge,
+  GraphCommunity,
+  GraphHub,
+  KnowledgeHealth,
+  Observability,
+  Playbook,
+  PlaybookReport,
+  SearchResponse,
+  TaskTimeline,
+  TimelineEvent
+} from '../../shared/insights';

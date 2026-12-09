@@ -20,6 +20,7 @@ import { SkillEngine } from './skills.js';
 import { RecoveryEngine } from './recovery.js';
 import { ArtifactService } from './artifacts.js';
 import { InventoryService } from './inventory.js';
+import { InsightService } from './insight.js';
 import type { Env } from './env.js';
 import { logger } from './logging.js';
 
@@ -48,6 +49,8 @@ export interface Services {
   inventory: InventoryService;
   watcher: WorkspaceWatcher;
   intelligence: KnowledgeIntelligence;
+  /** Read-only analytics over the persisted ledger (search, graph, health, telemetry). */
+  insight: InsightService;
 }
 
 export function createServices(env: Env): Services {
@@ -113,5 +116,6 @@ export function createServices(env: Env): Services {
       void intelligence.processQueue(1).catch((err) => logger.warn('queue drain failed', { error: (err as Error).message }));
     }
   });
-  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, brain, mcp, voice, updates, orchestrator, tools, watcher, intelligence, failures, agents, skills, recovery, artifacts, inventory };
+  const insight = new InsightService(db);
+  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, brain, mcp, voice, updates, orchestrator, tools, watcher, intelligence, failures, agents, skills, recovery, artifacts, inventory, insight };
 }

@@ -10,13 +10,16 @@ import SettingsPanel from './panels/SettingsPanel';
 import MemoryPanel from './panels/MemoryPanel';
 import IncidentsPanel from './panels/IncidentsPanel';
 import EvolutionPanel from './panels/EvolutionPanel';
+import InsightsPanel from './panels/InsightsPanel';
+import SystemsPanel from './panels/SystemsPanel';
+import CommandPalette, { type PaletteAction } from './components/CommandPalette';
 import TaskResultOverlay from './components/TaskResultOverlay';
 import type { ReactorState } from './components/Reactor';
 import { api, getToken, login, post } from './lib/api';
 import { EventSocket, type ConnectionState } from './lib/ws';
 import { useVoice } from './lib/useVoice';
 import { useBuildWatch } from './lib/useBuildWatch';
-import type { GraphNode, GraphSnapshot, McpServerInfo, StatusResponse, TaskSummary } from './lib/types';
+import type { GraphNode, GraphSnapshot, McpServerInfo, StatusResponse, TaskSummary, GraphAnalytics, KnowledgeHealth } from './lib/types';
 import type { ServerEvent } from '../shared/contracts';
 
 interface ConfirmationReq {
@@ -61,6 +64,11 @@ export default function App(): JSX.Element {
   const [resultTaskId, setResultTaskId] = useState<string | null>(null);
   /** Last real knowledge-event pulse for the galaxy (node id + timestamp). */
   const [galaxyActivity, setGalaxyActivity] = useState<GalaxyActivity[]>([]);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [analytics, setAnalytics] = useState<GraphAnalytics | null>(null);
+  const [health, setHealth] = useState<KnowledgeHealth | null>(null);
+  const [insightsBusy, setInsightsBusy] = useState(false);
+  const [insightsError, setInsightsError] = useState<string | null>(null);
 
   const socketRef = useRef<EventSocket | null>(null);
   /** Tasks submitted from this tab; only these auto-open their result overlay. */
@@ -124,6 +132,24 @@ export default function App(): JSX.Element {
     setBackups(maybe ?? []);
   }, []);
 
+  /** Structure + hygiene. Read-only projections; failures are surfaced, never hidden. */
+  const loadInsights = useCallback(async () => {
+    setInsightsBusy(true);
+    setInsightsError(null);
+    try {
+      const [a, h] = await Promise.all([
+        api<GraphAnalytics>('/api/graph/analytics'),
+        api<KnowledgeHealth>('/api/knowledge/health')
+      ]);
+      setAnalytics(a);
+      setHealth(h);
+    } catch (e) {
+      setInsightsError((e as Error).message);
+    } finally {
+      setInsightsBusy(false);
+    }
+  }, []);
+
   /* ------------------------------ bootstrap ------------------------ */
   useEffect(() => {
     if (!authed) return;
@@ -131,9 +157,10 @@ export default function App(): JSX.Element {
     void loadGraph();
     void loadTasks();
     void loadApps().catch(() => undefined);
+    void loadInsights().catch(() => undefined);
     const timer = setInterval(() => void loadStatus(), 10_000);
     return () => clearInterval(timer);
-  }, [authed, loadStatus, loadGraph, loadTasks, loadApps]);
+  }, [authed, loadStatus, loadGraph, loadTasks, loadApps, loadInsights]);
 
   useEffect(() => {
     const handler = (): void => setPanel('workshop');
@@ -218,6 +245,25 @@ export default function App(): JSX.Element {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authed]);
+
+  // Keep the socket's frame handler current. Without this, the closure captured at connect
+  // time keeps acting on the query/category that were active when the page was opened.
+  useEffect(() => {
+    socketRef.current?.setHandler(onEvent);
+  }, [onEvent]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      } else if (event.key === 'Escape') {
+        setPaletteOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     const t = (globalThis as { __jarvisVoiceTranscript?: (x: { role: 'user' | 'assistant'; text: string; at: string }) => void }).__jarvisVoiceTranscript;
@@ -308,6 +354,7 @@ export default function App(): JSX.Element {
       );
       await loadGraph(query, activeCategory);
       await loadStatus();
+      void loadInsights();
     } catch (e) {
       setToast((e as Error).message);
     } finally {
@@ -336,8 +383,42 @@ export default function App(): JSX.Element {
       setPanel(p);
       if (p === 'memory' || p === 'incidents') void loadOperational();
       if (p === 'apps') void loadApps();
+      if (p === 'insights') void loadInsights();
     },
-    [loadApps, loadOperational]
+    [loadApps, loadInsights, loadOperational]
+  );
+
+  const openNoteFromPalette = useCallback((id: string) => {
+    setPanel(null);
+    setFocusId(id);
+    setSelectedIds([id]);
+  }, []);
+
+  const openTaskFromPalette = useCallback((id: string) => {
+    setPanel(null);
+    setSelectedTask(id);
+    setTaskRefresh((n) => n + 1);
+    setPanel('workshop');
+  }, []);
+
+  const onPaletteAction = useCallback(
+    (action: PaletteAction) => {
+      switch (action.kind) {
+        case 'panel':
+          openPanel(action.panel);
+          break;
+        case 'learn':
+          void onLearn();
+          break;
+        case 'fit':
+          setView('fit');
+          break;
+        case 'low-power':
+          setLowPower((value) => !value);
+          break;
+      }
+    },
+    [onLearn, openPanel]
   );
 
   /* ----------------------------- derived --------------------------- */
@@ -352,6 +433,20 @@ export default function App(): JSX.Element {
     }
     return nodes.filter((n) => ids.has(n.id));
   }, [graph, nodes, selectedNode]);
+
+  /** Select the visible members of a community; ids outside the current filter are ignored. */
+  const selectCommunity = useCallback(
+    (ids: string[]) => {
+      const visible = new Set(nodes.map((node) => node.id));
+      const chosen = ids.filter((id) => visible.has(id)).slice(0, 300);
+      if (chosen.length > 0) {
+        setSelectedIds(chosen);
+        setFocusId(chosen[0] ?? null);
+      }
+      setPanel(null);
+    },
+    [nodes]
+  );
 
   const runningTask = tasks.find((t) => ['RUNNING', 'PLANNING', 'VERIFYING'].includes(t.status));
   const reactorState: ReactorState = useMemo(() => {
@@ -503,6 +598,7 @@ export default function App(): JSX.Element {
         onRepel={(v) => setForces((f) => ({ ...f, repel: v }))}
         onLinkLength={(v) => setForces((f) => ({ ...f, linkLength: v }))}
         onOpenSource={() => void openSource()}
+        onOpenInsights={() => openPanel('insights')}
       />
 
       <TopControls view={view} onView={setView} onLearn={() => void onLearn()} learnBusy={learnBusy} />
@@ -618,6 +714,23 @@ export default function App(): JSX.Element {
         />
       )}
       {panel === 'evolution' && <EvolutionPanel onClose={() => setPanel(null)} />}
+      {panel === 'insights' && (
+        <InsightsPanel
+          analytics={analytics}
+          health={health}
+          busy={insightsBusy}
+          error={insightsError}
+          onRefresh={() => void loadInsights()}
+          onSelectNode={(id) => {
+            setPanel(null);
+            setFocusId(id);
+            setSelectedIds([id]);
+          }}
+          onSelectCommunity={selectCommunity}
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {panel === 'systems' && <SystemsPanel onClose={() => setPanel(null)} />}
       {panel === 'settings' && status && (
         <SettingsPanel
           providers={status.providers}
@@ -628,6 +741,14 @@ export default function App(): JSX.Element {
           onClose={() => setPanel(null)}
         />
       )}
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onOpenNote={openNoteFromPalette}
+        onOpenTask={openTaskFromPalette}
+        onAction={onPaletteAction}
+      />
 
       <div aria-live="polite" className="sr-only" style={{ position: 'absolute', left: -9999 }}>
         {activity.slice(-1)[0] ?? ''}

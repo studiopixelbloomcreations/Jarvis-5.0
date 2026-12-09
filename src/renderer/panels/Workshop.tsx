@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import type { TaskDetail, TaskSummary } from '../lib/types';
+import type { TaskDetail, TaskSummary, TaskTimeline } from '../lib/types';
 
 interface Props {
   tasks: TaskSummary[];
@@ -17,8 +17,20 @@ interface BrainView {
   routing: Array<{ role: string; modelId: string; note: string }>;
 }
 
+const duration = (ms: number | null | undefined): string => {
+  if (ms === null || ms === undefined) return '—';
+  return ms >= 1_000 ? `${(ms / 1_000).toFixed(1)} s` : `${ms} ms`;
+};
+
+const dotClass = (status: string): string => {
+  if (['PASS', 'DONE', 'COMPLETE', 'RECORDED', 'STORED'].includes(status)) return 'ok';
+  if (['FAIL', 'FAILED', 'BLOCKED', 'CANCELLED'].includes(status)) return 'bad';
+  return 'warn';
+};
+
 export default function Workshop({ tasks, selectedId, onSelect, refreshKey, onClose, onCancel, onOpenResult }: Props): JSX.Element {
   const [detail, setDetail] = useState<TaskDetail | null>(null);
+  const [timeline, setTimeline] = useState<TaskTimeline | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [brain, setBrain] = useState<BrainView | null>(null);
 
@@ -49,6 +61,25 @@ export default function Workshop({ tasks, selectedId, onSelect, refreshKey, onCl
       })
       .catch((e: Error) => {
         if (!cancelled) setError(e.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, refreshKey]);
+
+  useEffect(() => {
+    if (!selectedId) {
+      setTimeline(null);
+      return;
+    }
+    let cancelled = false;
+    api<{ timeline: TaskTimeline }>(`/api/tasks/${selectedId}/timeline`)
+      .then((response) => {
+        // The timeline endpoint is newer than some fixtures; a payload without one is "no timeline".
+        if (!cancelled) setTimeline(response?.timeline ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setTimeline(null);
       });
     return () => {
       cancelled = true;
@@ -160,6 +191,37 @@ export default function Workshop({ tasks, selectedId, onSelect, refreshKey, onCl
                     ))}
                   </tbody>
                 </table>
+              </div>
+
+              <div className="block">
+                <h4>Flight recorder · real ledger events</h4>
+                {!timeline && <p className="hint">No timeline available for this task.</p>}
+                {timeline && timeline.events.length > 0 && (
+                  <>
+                    <p className="hint" style={{ marginTop: -2 }}>
+                      {timeline.events.length} timestamped events{timeline.totalMs !== null ? ` · ${duration(timeline.totalMs)} total` : ''}
+                    </p>
+                    <ol className="timeline">
+                      {timeline.events.slice(0, 60).map((event, i) => (
+                        <li key={`${event.at}-${i}`} className="tl-event">
+                          <span className={`tl-dot ${dotClass(event.status)}`} aria-hidden="true" />
+                          <div className="tl-body">
+                            <div className="tl-title">
+                              {event.title} <span className="chip mono">{event.type}</span>
+                              {event.agentId && <span className="chip mono">{event.agentId}</span>}
+                            </div>
+                            <div className="tl-meta">
+                              {new Date(event.at).toLocaleTimeString()} · {event.status}
+                              {event.durationMs !== undefined && event.durationMs !== null ? ` · ${duration(event.durationMs)}` : ''}
+                            </div>
+                            {event.detail && <div className="tl-detail">{event.detail}</div>}
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                    {timeline.events.length > 60 && <p className="hint">Showing the first 60 of {timeline.events.length} events.</p>}
+                  </>
+                )}
               </div>
 
               <div className="block">

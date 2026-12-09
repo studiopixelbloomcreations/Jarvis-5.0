@@ -3,15 +3,39 @@ import { getToken } from './api';
 
 export type ConnectionState = 'connecting' | 'open' | 'closed';
 
+/**
+ * Authenticated WebSocket transport with bounded exponential backoff.
+ *
+ * The frame handler is replaceable on purpose: React re-creates event callbacks on
+ * every render, and a socket that kept the closure from mount time would silently
+ * act on stale state (for example, resetting an active search filter whenever a
+ * knowledge event arrives).
+ */
 export class EventSocket {
   private ws: WebSocket | null = null;
   private backoff = 500;
   private closedByUser = false;
+  private onEvent: (event: ServerEvent) => void;
+  private readonly onState: (s: ConnectionState) => void;
 
-  constructor(
-    private readonly onEvent: (event: ServerEvent) => void,
-    private readonly onState: (s: ConnectionState) => void
-  ) {}
+  constructor(onEvent: (event: ServerEvent) => void, onState: (s: ConnectionState) => void) {
+    this.onEvent = onEvent;
+    this.onState = onState;
+  }
+
+  /** Swap the handler without reconnecting. */
+  setHandler(onEvent: (event: ServerEvent) => void): void {
+    this.onEvent = onEvent;
+  }
+
+  /** Parse and dispatch a single frame. Exposed so the handoff is testable without a socket. */
+  handleFrame(raw: string): void {
+    try {
+      this.onEvent(JSON.parse(raw) as ServerEvent);
+    } catch {
+      /* ignore malformed frames */
+    }
+  }
 
   connect(): void {
     this.closedByUser = false;
@@ -24,13 +48,7 @@ export class EventSocket {
       this.backoff = 500;
       this.onState('open');
     };
-    ws.onmessage = (ev) => {
-      try {
-        this.onEvent(JSON.parse(String(ev.data)) as ServerEvent);
-      } catch {
-        /* ignore malformed frames */
-      }
-    };
+    ws.onmessage = (ev) => this.handleFrame(String(ev.data));
     ws.onclose = () => {
       this.onState('closed');
       if (this.closedByUser) return;

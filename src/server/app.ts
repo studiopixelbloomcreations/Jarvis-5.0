@@ -414,6 +414,47 @@ export function createApp(services: Services): express.Express {
   });
 
 
+  /* ------------------- intelligence & observability ------------------- */
+  // Read-only projections over the durable ledger. Every number below is computed from
+  // persisted rows at request time; no route invents telemetry or predicts a result.
+
+  api.get('/search', (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q : '';
+    const limit = Math.min(Math.max(Number(req.query.limit ?? 8) || 8, 1), 20);
+    res.json(services.insight.search(query, limit));
+  });
+
+  api.get('/graph/analytics', (_req, res) => {
+    res.json(services.insight.graphAnalytics());
+  });
+
+  api.get('/knowledge/health', (req, res) => {
+    const requested = Number(req.query.staleDays ?? 30);
+    const staleDays = Number.isFinite(requested) ? Math.max(1, Math.min(3650, requested)) : 30;
+    res.json(services.insight.knowledgeHealth({ staleDays }));
+  });
+
+  api.get('/swarm/performance', (_req, res) => {
+    res.json(services.insight.agentPerformance());
+  });
+
+  api.get('/playbooks', (_req, res) => {
+    res.json(services.insight.playbooks());
+  });
+
+  api.get('/observability', (_req, res) => {
+    res.json(services.insight.observability());
+  });
+
+  api.get('/tasks/:id/timeline', (req, res) => {
+    const timeline = services.insight.taskTimeline(String(req.params.id));
+    if (!timeline) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    res.json({ timeline });
+  });
+
   /* ------------------------------- tasks ---------------------------- */
   api.post('/tasks', (req, res) => {
     const parsed = TaskRequestSchema.safeParse(req.body);

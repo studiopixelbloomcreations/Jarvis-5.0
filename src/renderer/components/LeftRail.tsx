@@ -20,6 +20,8 @@ interface Props {
   onRepel: (v: number) => void;
   onLinkLength: (v: number) => void;
   onOpenSource: () => void;
+  /** Opens the insights sheet (structure, communities, hygiene). Optional for embedders. */
+  onOpenInsights?: () => void;
 }
 
 export default function LeftRail(props: Props): JSX.Element {
@@ -49,6 +51,11 @@ export default function LeftRail(props: Props): JSX.Element {
           <button type="button" className="btn small ghost" onClick={() => window.dispatchEvent(new CustomEvent('jarvis:open-workshop'))}>
             Workshop
           </button>
+          {props.onOpenInsights && (
+            <button type="button" className="btn small ghost" onClick={props.onOpenInsights} title="Brain structure, communities and knowledge hygiene">
+              Insights
+            </button>
+          )}
         </div>
       </section>
 
