@@ -67,24 +67,24 @@ current search filter are ignored rather than silently dropped.
 - No new permission scope is introduced: these routes are read-only projections of data the owner
   could already see through other panels.
 
-## Performance (measured on this Windows host)
+## Performance (measured on this Windows host, merged build)
 
 Corpus: 455 notes, 2 206 links (400 generated notes + the 55-note bundled corpus), fresh database,
 release build, 12 warm iterations per route.
 
 | Route | avg | min | max |
 |---|---:|---:|---:|
-| `/api/graph` (pre-existing, after degree fix) | 132.3 ms | 106.1 ms | 184.7 ms |
-| `/api/graph/analytics` | 24.9 ms | 21.0 ms | 47.2 ms |
-| `/api/knowledge/health` | 18.3 ms | 15.9 ms | 25.1 ms |
-| `/api/search?q=pipeline` | 5.3 ms | 4.7 ms | 7.9 ms |
-| `/api/observability` | 3.0 ms | 2.7 ms | 4.3 ms |
-| `/api/swarm/performance` | 2.0 ms | 1.8 ms | 2.9 ms |
-| `/api/playbooks` | 2.2 ms | 1.7 ms | 2.7 ms |
+| `/api/graph` (pre-existing, after degree fix) | 141.1 ms | 112.5 ms | 184.0 ms |
+| `/api/graph/analytics` | 30.5 ms | 23.5 ms | 72.6 ms |
+| `/api/knowledge/health` | 24.7 ms | 16.2 ms | 41.3 ms |
+| `/api/search?q=pipeline` | 6.6 ms | 5.4 ms | 9.4 ms |
+| `/api/observability` | 4.6 ms | 3.3 ms | 7.7 ms |
+| `/api/swarm/performance` | 4.5 ms | 2.5 ms | 24.2 ms |
+| `/api/playbooks` | 2.5 ms | 2.2 ms | 3.0 ms |
 
-Process after the run: RSS 169.1 MB, heap 32.0 / 96.4 MB, database 2.34 MB.
-The graph projection was 152.3 ms before the degree aggregation (same corpus) — a ~13 % reduction
-with identical degree semantics.
+Process after the run: RSS 167.5 MB, heap 49.4 / 94.8 MB, database 2.35 MB.
+An earlier measurement of the same corpus before the degree aggregation was 152.3 ms for
+`/api/graph` — a ~13 % reduction with identical degree semantics (different build, same corpus).
 
 ## Test map
 

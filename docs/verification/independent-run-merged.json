@@ -1,0 +1,94 @@
+{
+  "at": "2026-12-09T20:21:14.419Z",
+  "base": "http://localhost:4195",
+  "seconds": 36.8,
+  "passed": 14,
+  "failed": 0,
+  "blocked": 0,
+  "results": [
+    {
+      "id": "V01",
+      "requirement": "The application answers on its documented port with a real status payload",
+      "status": "PASS",
+      "evidence": "v5.0.0, voice IDLE, 64 graph nodes"
+    },
+    {
+      "id": "V02",
+      "requirement": "The capability registry is populated from the enforcing catalogue, not a literal",
+      "status": "PASS",
+      "evidence": "39 capabilities, 32 implemented+tested"
+    },
+    {
+      "id": "V03",
+      "requirement": "Model profiles report their configured state and never hide a placeholder id",
+      "status": "PASS",
+      "evidence": "6 profiles, 0 with placeholder ids, 6 reporting health"
+    },
+    {
+      "id": "V04",
+      "requirement": "A task runs queued -> running -> validating -> terminal, and never completes before validation",
+      "status": "PASS",
+      "evidence": "PLANNING -> RUNNING -> VERIFYING -> COMPLETE"
+    },
+    {
+      "id": "V05",
+      "requirement": "Completed work persists an artifact that survives the process",
+      "status": "PASS",
+      "evidence": "3 artifact(s); markdown \"Capability inventory (Markdown)\" 8568 chars"
+    },
+    {
+      "id": "V06",
+      "requirement": "The capability inventory is produced from the running registries",
+      "status": "PASS",
+      "evidence": "JSON art_task_mxgkoumi_7e204b_inventory_json: 39 ids, all present in registry: true, registry has 39"
+    },
+    {
+      "id": "V07",
+      "requirement": "Filesystem writes outside the allowed roots are refused, with a reason",
+      "status": "PASS",
+      "evidence": "BLOCKED; outside; 3 grant(s) recorded"
+    },
+    {
+      "id": "V08",
+      "requirement": "Failures are captured, classified and carry a root cause",
+      "status": "PASS",
+      "evidence": "50 failure(s), 23 with a root cause recorded"
+    },
+    {
+      "id": "V09",
+      "requirement": "The recovery queue exposes state rather than silently retrying",
+      "status": "PASS",
+      "evidence": "0 recovery record(s); keys: recoveries, stats"
+    },
+    {
+      "id": "V10",
+      "requirement": "The Knowledge Galaxy renders a real graph with categorised nodes",
+      "status": "PASS",
+      "evidence": "64 nodes, 89 edges, 11 categories"
+    },
+    {
+      "id": "V11",
+      "requirement": "Agent and skill registries answer with real records",
+      "status": "PASS",
+      "evidence": "48 agent records, 9 skills, 15 swarm agents, limit 100"
+    },
+    {
+      "id": "V12",
+      "requirement": "Persisted artifacts never contain credentials",
+      "status": "PASS",
+      "evidence": "12 artifact(s) scanned"
+    },
+    {
+      "id": "V13",
+      "requirement": "Privileged actions are audited",
+      "status": "PASS",
+      "evidence": "200 recent audit entr(ies)"
+    },
+    {
+      "id": "V14",
+      "requirement": "State is durable: gates and transitions are read back from the database",
+      "status": "PASS",
+      "evidence": "4 gate row(s), 4 transition row(s) for task_mxgkoumi_7e204b"
+    }
+  ]
+}

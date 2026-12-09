@@ -89,3 +89,10 @@ tar -xzf 'C:\Users\thenu\JARVIS_PRE_GOD_MODE_BACKUP\working-tree.tar.gz' -C .
 ```
 
 The backup is read-only evidence. Nothing in the upgrade process writes to it.
+
+## Related recovery point
+
+The parallel Phase 4 line recorded its own recovery point on a Linux host
+(`/home/user/backups/JARVIS_PRE_GOD_MODE_BACKUP`, commit `103f9ad`) — see
+`docs/GOD_MODE_BACKUP_AND_ROLLBACK.md`. That path is not present on this machine; this document is
+the authoritative rollback for the merged build, and both points remain valid for their histories.

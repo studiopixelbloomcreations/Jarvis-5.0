@@ -30,6 +30,9 @@ export default function TaskResultOverlay({ taskId, onClose, onOpenWorkshop }: P
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [minimised, setMinimised] = useState(false);
+  const [query, setQuery] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -45,7 +48,13 @@ export default function TaskResultOverlay({ taskId, onClose, onOpenWorkshop }: P
         if (cancelled) return;
         setDetail(task);
         setArtifacts(list.artifacts);
+        /*
+         * Default to the artifact that is the point of the task: a registry question opens on the
+         * inventory, not on the prose report that summarises it.
+         */
+        const wantsInventory = /inventor|registr|capabilit/i.test(task.task.intent) || /inventory/i.test(task.task.requestText);
         const preferred =
+          (wantsInventory ? list.artifacts.find((a) => /inventor/i.test(a.title)) : undefined) ??
           list.artifacts.find((a) => a.kind === 'markdown' && /report/i.test(a.title)) ??
           list.artifacts.find((a) => a.kind === 'markdown') ??
           list.artifacts[0];
@@ -93,6 +102,15 @@ export default function TaskResultOverlay({ taskId, onClose, onOpenWorkshop }: P
   const summary = detail?.result?.spokenSummary ?? '';
   const selected = useMemo(() => artifacts.find((a) => a.id === selectedId) ?? null, [artifacts, selectedId]);
 
+  /*
+   * Search inside the artifact. Lines that do not match are hidden and the match count is reported,
+   * so the owner can find one fact in a hundred-row inventory without scrolling.
+   */
+  const q = query.trim().toLowerCase();
+  const contentLines = artifact ? artifact.content.split('\n') : [];
+  const matchedLines = q ? contentLines.filter((l) => l.toLowerCase().includes(q)) : contentLines;
+  const matchCount = q ? matchedLines.length : 0;
+
   const copy = async (): Promise<void> => {
     if (!artifact) return;
     try {
@@ -126,7 +144,12 @@ export default function TaskResultOverlay({ taskId, onClose, onOpenWorkshop }: P
 
   return (
     <div className="result-overlay" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <aside className="result-sheet panel" role="dialog" aria-modal="false" aria-label="Task result">
+      <aside
+        className={`result-sheet panel${expanded ? ' expanded' : ''}${minimised ? ' minimised' : ''}`}
+        role="dialog"
+        aria-modal="false"
+        aria-label="Task result"
+      >
         <header className="result-head">
           <div style={{ minWidth: 0 }}>
             <div className="result-kicker">
@@ -136,12 +159,34 @@ export default function TaskResultOverlay({ taskId, onClose, onOpenWorkshop }: P
             </div>
             <div className="result-request">{detail?.task.requestText ?? 'Loading task…'}</div>
           </div>
-          <button type="button" className="btn small ghost" aria-label="Close task result" onClick={onClose}>✕</button>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className="btn small ghost"
+              aria-label="Minimise task result"
+              aria-pressed={minimised}
+              title={minimised ? 'Restore the result' : 'Minimise to the header bar'}
+              onClick={() => setMinimised((v) => !v)}
+            >
+              {minimised ? '▢' : '—'}
+            </button>
+            <button
+              type="button"
+              className="btn small ghost"
+              aria-label="Expand task result"
+              aria-pressed={expanded}
+              title={expanded ? 'Return to panel width' : 'Expand across the viewport'}
+              onClick={() => setExpanded((v) => !v)}
+            >
+              {expanded ? '⤡' : '⤢'}
+            </button>
+            <button type="button" className="btn small ghost" aria-label="Close task result" onClick={onClose}>✕</button>
+          </div>
         </header>
 
         {error && <p className="chip bad" style={{ margin: '8px 14px' }}>{error}</p>}
 
-        {artifacts.length > 0 && (
+        {artifacts.length > 0 && !minimised && (
           <div className="result-tabs" role="tablist" aria-label="Artifacts">
             {artifacts.map((a) => (
               <button
@@ -159,11 +204,21 @@ export default function TaskResultOverlay({ taskId, onClose, onOpenWorkshop }: P
           </div>
         )}
 
-        <div className="result-toolbar">
+        {!minimised && <div className="result-toolbar">
           <span className="hint mono" style={{ fontSize: 10 }}>
             {selected ? `${selected.kind} · ${selected.mime} · ${kb(selected.byteSize)}` : loading ? 'loading artifact…' : 'no stored artifact'}
           </span>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input
+              className="result-search"
+              type="search"
+              value={query}
+              placeholder="Search this result…"
+              aria-label="Search task result"
+              onChange={(e) => setQuery(e.target.value)}
+              disabled={!artifact}
+            />
+            {q && <span className="hint mono" style={{ fontSize: 10 }}>{matchCount} match(es)</span>}
             <button type="button" className="btn small" disabled={!artifact} onClick={() => void copy()}>
               {copied ? 'Copied' : 'Copy'}
             </button>
@@ -171,14 +226,16 @@ export default function TaskResultOverlay({ taskId, onClose, onOpenWorkshop }: P
               Download
             </button>
           </div>
-        </div>
+        </div>}
 
-        <div className="result-body">
+        {!minimised && <div className="result-body">
           {artifact ? (
-            artifact.kind === 'markdown' ? (
+            artifact.kind === 'markdown' && !q ? (
               <Markdown text={artifact.content} />
             ) : (
-              <pre className="artifact-code" aria-label={artifact.title}>{artifact.content}</pre>
+              <pre className="artifact-code" aria-label={artifact.title}>
+                {q ? (matchCount === 0 ? 'No line in this result matches that search.' : matchedLines.join('\n')) : artifact.content}
+              </pre>
             )
           ) : (
             !loading && (
@@ -201,7 +258,7 @@ export default function TaskResultOverlay({ taskId, onClose, onOpenWorkshop }: P
               </ul>
             </div>
           )}
-        </div>
+        </div>}
 
         <footer className="result-foot">
           <span className="hint">

@@ -1,5 +1,5 @@
-/* ------------------------------------------------------------------ */
-/* J.A.R.V.I.S. 5.0 — design tokens + HUD layout                       */
+﻿/* ------------------------------------------------------------------ */
+/* J.A.R.V.I.S. 5.0 â€” design tokens + HUD layout                       */
 /* ------------------------------------------------------------------ */
 :root {
   --bg-0: #04070c;
@@ -252,7 +252,17 @@ input[type='range']::-moz-range-thumb { width: 11px; height: 11px; border: none;
 .top-controls .btn { background: rgba(8, 18, 26, 0.78); }
 
 /* ------------------------------ reactor --------------------------- */
-.reactor-card { padding: 6px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.reactor-card {
+  padding: 6px; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  background: none; border: 0; width: 100%; font: inherit; color: inherit; cursor: pointer;
+  border-radius: 10px; transition: background .18s ease;
+}
+.reactor-card:hover:not(:disabled) { background: rgba(84, 214, 190, .05); }
+.reactor-card:focus-visible { outline: 1px solid rgba(84, 214, 190, .7); outline-offset: 2px; }
+.reactor-card:disabled { cursor: default; }
+.reactor-card[data-orb-state="connecting"] .reactor-caption,
+.reactor-card[data-orb-state="listening"] .reactor-caption { color: var(--accent, #54d6be); }
+.reactor-card[data-orb-state="error"] .reactor-caption { color: var(--bad, #ff6b6b); }
 .reactor-canvas { width: 100%; aspect-ratio: 1; display: block; }
 .reactor-caption { font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--dim); }
 /* Click-to-activate wrapper: visually identical to the bare card, but focusable. */
@@ -726,3 +736,58 @@ pre.log {
   }
 }
 
+/* Lifecycle strip: five stages drawn from the persisted transition log. */
+.lifecycle { display: flex; gap: 6px; margin: 6px 0 10px; }
+.lifecycle-step {
+  flex: 1;
+  border: 1px solid rgba(64, 120, 140, .18);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  opacity: .55;
+  min-width: 0;
+}
+.lifecycle-step.reached { opacity: 1; border-color: rgba(84, 214, 190, .35); }
+.lifecycle-step.current { border-color: rgba(84, 214, 190, .8); background: rgba(84, 214, 190, .07); }
+.lifecycle-step .dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(120, 160, 175, .5); }
+.lifecycle-step.reached .dot { background: var(--accent, #54d6be); }
+.lifecycle-step .label { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lifecycle-step .at { font-size: 9px; color: var(--dim, #6f8794); font-variant-numeric: tabular-nums; }
+.transitions li { padding: 2px 0; font-size: 11px; }
+
+/* The orb's click affordance: the state keeps the caption, the action gets the line below it. */
+.reactor-hint { font-size: 9px; letter-spacing: .08em; color: var(--dim, #6f8794); text-align: center; margin-top: -4px; }
+.reactor-card:hover:not(:disabled) .reactor-hint { color: var(--accent, #54d6be); }
+
+/* Result sheet: expanded and minimised states, and the in-result search field. */
+.result-sheet.expanded { width: min(1180px, 94vw); max-height: 88vh; }
+.result-sheet.minimised { width: min(560px, 92vw); height: auto; }
+.result-sheet.minimised .result-head { border-bottom: 0; }
+.result-search {
+  width: 190px; padding: 4px 8px; font-size: 11px; color: var(--text);
+  background: rgba(10, 26, 32, .7); border: 1px solid rgba(64, 120, 140, .3);
+  border-radius: 6px; outline: none;
+}
+.result-search:focus { border-color: rgba(84, 214, 190, .7); }
+.result-search::placeholder { color: var(--dim, #6f8794); }
+
+/* Galaxy-scoped hover readout. Kept inside a graph-only class so no other screen inherits it. */
+.galaxy-tip {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  max-width: 340px;
+  padding: 5px 9px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text, #dff6ff);
+  background: rgba(4, 12, 18, .92);
+  border: 1px solid rgba(84, 214, 190, .35);
+  border-radius: 6px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .5);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

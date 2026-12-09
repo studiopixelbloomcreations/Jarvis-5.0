@@ -1,8 +1,9 @@
 # Feature inventory — God Mode upgrade
 
 Baseline: commit `dead5f4` plus the pending execution fixes committed as `9f06c3c`
-(25 test files / 193 tests passing). Every item below is implemented, integrated and has test
-evidence. "Permissions" states what the feature can actually reach.
+(25 test files / 193 tests passing), then merged with the remote Phase 4 line. Every item below is
+implemented, integrated and has test evidence. "Permissions" states what the feature can actually
+reach.
 
 | ID | Feature | What is real | Implementation | Permissions | Tests | Status |
 |---|---|---|---|---|---|---|

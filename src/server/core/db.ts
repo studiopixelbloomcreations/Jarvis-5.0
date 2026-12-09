@@ -16,8 +16,7 @@ import type {
   StepStatus,
   TaskResult,
   TaskStatus,
-  VerificationGateResult
-} from '../../shared/contracts.js';
+  VerificationGateResult } from '../../shared/contracts.js';
 
 export interface TaskRow {
   id: string;
@@ -391,6 +390,20 @@ CREATE TABLE IF NOT EXISTS watch_state (
 `
   },
   {
+    id: '006_task_transitions',
+    sql: `
+      CREATE TABLE IF NOT EXISTS task_transitions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL,
+        from_status TEXT,
+        to_status TEXT NOT NULL,
+        reason TEXT,
+        at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_transitions_task ON task_transitions(task_id, id);
+    `
+  },
+  {
     id: '004_self_evolution',
     sql: `
 CREATE TABLE IF NOT EXISTS failures (
@@ -639,6 +652,32 @@ export class Db {
       });
       run();
     }
+    this.reconcileSchema();
+  }
+
+  /**
+   * Column-level reconciliation for tables that two development branches created independently.
+   * SQLite has no "ADD COLUMN IF NOT EXISTS", so the current shape is read first and only the
+   * genuinely missing columns are added. Rows are preserved; nothing is dropped.
+   */
+  private reconcileSchema(): void {
+    const addMissing = (table: string, columns: Record<string, string>): void => {
+      const rows = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (rows.length === 0) return;
+      const have = new Set(rows.map((r) => r.name));
+      for (const [name, type] of Object.entries(columns)) {
+        if (have.has(name)) continue;
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+      }
+    };
+    addMissing('artifacts', {
+      step_id: 'TEXT',
+      mime: "TEXT DEFAULT 'text/markdown'",
+      checksum: 'TEXT',
+      byte_size: 'INTEGER',
+      source_path: 'TEXT'
+    });
+    addMissing('task_steps', { });
   }
 
   private seed(): void {
@@ -774,6 +813,20 @@ export class Db {
       .prepare('INSERT INTO evidence (id, task_id, step_id, kind, title, body_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(e.id, e.taskId, e.stepId ?? null, e.kind, e.title, JSON.stringify(e.body), createdAt);
     return { id: e.id, taskId: e.taskId, stepId: e.stepId, kind: e.kind, title: e.title, body: e.body, createdAt };
+  }
+
+  recordTaskTransition(t: { taskId: string; from: TaskStatus | null; to: TaskStatus; reason?: string; at?: string }): void {
+    this.db
+      .prepare('INSERT INTO task_transitions (task_id, from_status, to_status, reason, at) VALUES (?, ?, ?, ?, ?)')
+      .run(t.taskId, t.from ?? null, t.to, t.reason ?? null, t.at ?? new Date().toISOString());
+  }
+
+  /** The persisted lifecycle of one task: what actually happened, in order. */
+  listTaskTransitions(taskId: string): Array<{ from: TaskStatus | null; to: TaskStatus; reason: string | null; at: string }> {
+    const rows = this.db.prepare('SELECT from_status, to_status, reason, at FROM task_transitions WHERE task_id = ? ORDER BY id').all(taskId) as Array<{
+      from_status: TaskStatus | null; to_status: TaskStatus; reason: string | null; at: string;
+    }>;
+    return rows.map((r) => ({ from: r.from_status, to: r.to_status, reason: r.reason, at: r.at }));
   }
 
   listEvidence(taskId: string): EvidenceRef[] {

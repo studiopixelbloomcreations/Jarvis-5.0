@@ -204,6 +204,37 @@ export function createApp(services: Services): express.Express {
   });
 
   api.get('/capabilities', (_req, res) => res.json({ capabilities: listCapabilities(), tools: services.tools.list() }));
+
+  /* ------------------------------- artifacts -------------------------------- */
+  /*
+   * Task results, persisted. The overlay fetches from here, so what it shows is what the database holds -
+   * an artifact that does not exist cannot be rendered, and a dismissed overlay cannot lose one.
+   */
+  api.get('/artifacts', (req, res) => {
+    const taskId = typeof req.query.taskId === 'string' ? req.query.taskId : null;
+    const limit = Math.max(1, Math.min(Number(req.query.limit ?? 50) || 50, 200));
+    res.json({ artifacts: taskId ? services.db.listArtifacts(taskId) : services.db.listRecentArtifacts(limit) });
+  });
+
+  api.get('/artifacts/:id', (req, res) => {
+    const artifact = services.db.getArtifact(req.params.id);
+    if (!artifact) {
+      res.status(404).json({ error: 'No such artifact.', id: req.params.id });
+      return;
+    }
+    /*
+     * A file artifact is only offered for download when the permission check allows reading it AND the
+     * file is actually on disk. Claiming a download that would 404 (or that policy forbids) is exactly the
+     * kind of placeholder this codebase does not ship.
+     */
+    const sourcePath = artifact.sourcePath ?? null;
+    let download = false;
+    if (artifact.kind === 'file' && sourcePath) {
+      const decision = services.permissions.check('fs.read', sourcePath);
+      download = decision.decision === 'ALLOW' && fs.existsSync(sourcePath);
+    }
+    res.json({ artifact, download });
+  });
   api.get('/agents', (_req, res) => res.json({ agents: agentInfos(), profiles: services.models.profiles() }));
   /* ------------------- dynamic swarm, skills, failure memory ------------------- */
   // Every one of these routes reports what actually happened: a state only changes because a real
@@ -502,8 +533,20 @@ export function createApp(services: Services): express.Express {
       plan: services.orchestrator.getPlanFor(task.id),
       gates: services.db.listGates(task.id),
       evidence: services.db.listEvidence(task.id),
-      result: services.orchestrator.getTaskResult(task.id)
+      result: services.orchestrator.getTaskResult(task.id),
+      /* The persisted lifecycle: every state this task actually held, in order. */
+      transitions: services.db.listTaskTransitions(task.id),
+      artifacts: services.db.listArtifacts(task.id).map((a) => ({ id: a.id, kind: a.kind, title: a.title, createdAt: a.createdAt }))
     });
+  });
+
+  api.get('/tasks/:id/transitions', (req, res) => {
+    const id = String(req.params.id);
+    if (!services.db.getTask(id)) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    res.json({ transitions: services.db.listTaskTransitions(id) });
   });
 
   api.post('/tasks/:id/cancel', (req, res) => {

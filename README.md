@@ -18,7 +18,7 @@ This build follows the supplied build pack (`docs/spec/`) except where the owner
 | Windows-only desktop actions (launch app, clipboard, screenshot) | IMPLEMENTED, gated to `win32`; **HARDWARE LIMITED** on Linux |
 | Account connectors (Spotify/YouTube/calendar/mail) | **CONFIGURATION REQUIRED** — no OAuth clients supplied |
 | Browser E2E (Playwright) | VERIFIED — 17/17 against the built UI (software GL, assertion-grade) |
-| Intelligence & observability layer (search, graph communities, hygiene, playbooks, telemetry, flight recorder) | VERIFIED — 7 read-only routes, 24 new tests, live smoke run on a throwaway data directory (see `docs/INTELLIGENCE_LAYER.md`) |
+| Intelligence & observability layer (search, graph communities, hygiene, playbooks, telemetry, flight recorder) | VERIFIED — 7 read-only routes, 24 new tests, live smoke run on a throwaway data directory, and the Phase-4 independent harness at 14/14 (see `docs/INTELLIGENCE_LAYER.md`, `docs/verification/independent-run-merged.json`) |
 
 Nothing in this repository claims a capability that the tests do not support.
 

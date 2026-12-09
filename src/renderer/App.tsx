@@ -15,6 +15,7 @@ import SystemsPanel from './panels/SystemsPanel';
 import CommandPalette, { type PaletteAction } from './components/CommandPalette';
 import TaskResultOverlay from './components/TaskResultOverlay';
 import type { ReactorState } from './components/Reactor';
+import { clickIntent, type OrbState } from './lib/orb';
 import { api, getToken, login, post } from './lib/api';
 import { EventSocket, type ConnectionState } from './lib/ws';
 import { useVoice } from './lib/useVoice';
@@ -78,7 +79,13 @@ export default function App(): JSX.Element {
   const reducedMotion = useMemo(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false, []);
 
   const pushActivity = useCallback((line: string) => {
-    setActivity((prev) => [...prev.slice(-80), `${new Date().toLocaleTimeString()} · ${line}`]);
+    /*
+     * Activity lines are one line. A task summary can legitimately be a whole markdown report, and
+     * pushing that into the ticker wrapped the entire viewport with table rows.
+     */
+    const oneLine = line.replace(/\s+/g, ' ').trim();
+    const clipped = oneLine.length > 180 ? `${oneLine.slice(0, 177)}...` : oneLine;
+    setActivity((prev) => [...prev.slice(-80), `${new Date().toLocaleTimeString()} · ${clipped}`]);
   }, []);
 
   const loadStatus = useCallback(async () => {
@@ -325,8 +332,14 @@ export default function App(): JSX.Element {
    * closes the session as well, not just the local capture.
    */
   const onOrbActivate = (): void => {
-    if (voice.micState === 'requesting') return;
-    if (voice.micState === 'active') {
+    /*
+     * The click's meaning is decided by the orb state machine, not by the button's mood:
+     * start when idle/ready/disconnected/error, stop while listening, interrupt while speaking.
+     */
+    const intent = clickIntent(orbState);
+    if (intent === 'none' || voice.micState === 'requesting') return;
+    if (intent === 'stop_voice' || intent === 'interrupt') {
+      if (intent === 'interrupt' && status?.voice.state === 'SPEAKING') voice.bargeIn();
       voice.stopMic();
       void post('/api/voice/stop', {}).catch(() => undefined);
       return;
@@ -479,6 +492,13 @@ export default function App(): JSX.Element {
     if (tasks[0] && ['BLOCKED', 'FAILED'].includes(tasks[0].status)) return 'blocked';
     return 'idle';
   }, [runningTask, status, tasks, voice.micState]);
+
+  /** The orb's own vocabulary, derived from the same authoritative signals the reactor uses. */
+  const orbState: OrbState =
+    reactorState === 'offline' ? 'disconnected'
+    : reactorState === 'blocked' ? 'error'
+    : reactorState === 'executing' || reactorState === 'verifying' ? 'thinking'
+    : reactorState;
 
   const statusLine = useMemo(() => {
     const bits: string[] = [];

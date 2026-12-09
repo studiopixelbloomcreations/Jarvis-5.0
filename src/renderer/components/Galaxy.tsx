@@ -20,7 +20,7 @@ export interface GalaxyProps {
   onFrameStats?: (stats: { fps: number; drawMs: number; nodes: number; edges: number }) => void;
 }
 
-interface NodeLayout {
+export interface NodeLayout {
   node: GraphNode;
   position: THREE.Vector3;
   color: THREE.Color;
@@ -70,52 +70,111 @@ function baseNodeColor(
   return out.copy(entry.color).multiplyScalar(0.32);
 }
 
-/** Deterministic clustered layout — no array index is ever used as identity. */
-function layoutNodes(nodes: GraphNode[], edges: GraphEdge[], categories: string[], forces: { repel: number; linkLength: number }): NodeLayout[] {
+/**
+ * Deterministic district layout — no array index is ever used as identity.
+ *
+ * The old layout scattered every category around one small sphere and then ran link relaxation over
+ * the whole graph, which pulled all ten categories into a single illegible clump. Each category is
+ * now its own district: a fibonacci point on a shell whose radius grows with the total population,
+ * with the district's own nodes spread on a disc whose size follows the square root of its count.
+ * Bigger clusters get more room; small ones stay compact; districts do not overlap.
+ *
+ * Everything is seeded from the node id and category name, so the same knowledge produces the same
+ * sky on every launch - motion is added later, layout is stable.
+ */
+export function layoutNodes(nodes: GraphNode[], edges: GraphEdge[], categories: string[], forces: { repel: number; linkLength: number }): NodeLayout[] {
   const rand = seededRandom(1337);
-  const centers = new Map<string, THREE.Vector3>();
+  const counts = new Map<string, number>();
+  for (const node of nodes) counts.set(node.category, (counts.get(node.category) ?? 0) + 1);
   const clusterCount = Math.max(categories.length, 1);
-  categories.forEach((cat, i) => {
-    const golden = Math.PI * (3 - Math.sqrt(5));
-    const y = clusterCount === 1 ? 0 : 1 - (i / (clusterCount - 1)) * 2;
+  const total = Math.max(nodes.length, 1);
+
+  // District centres on a fibonacci sphere, ordered by population so the largest districts sit
+  // nearest the equator where the camera looks first.
+  const ordered = [...categories].sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0));
+  // Compact enough that the whole sky fits in frame without the camera clamping, big enough that ten
+  // districts stay distinct. Population, not a constant, sets the scale.
+  const shellRadius = 96 + Math.sqrt(total) * 11 + forces.repel * 0.5;
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  const centers = new Map<string, { center: THREE.Vector3; radius: number; count: number }>();
+  ordered.forEach((cat, i) => {
+    const y = clusterCount === 1 ? 0 : 1 - (i / (clusterCount - 1)) * 1.55;
     const r = Math.sqrt(Math.max(0, 1 - y * y));
     const theta = golden * i;
-    const spread = 112 + forces.repel * 1.05;
-    centers.set(cat, new THREE.Vector3(Math.cos(theta) * r * spread, y * spread * 0.62, Math.sin(theta) * r * spread));
+    const count = counts.get(cat) ?? 0;
+    // A district's own extent follows its population, not a fixed jitter: 9 notes and 40 notes
+    // should not occupy the same area.
+    const districtRadius = 16 + Math.sqrt(count) * 9;
+    centers.set(cat, {
+      center: new THREE.Vector3(Math.cos(theta) * r * shellRadius, y * shellRadius * 0.75, Math.sin(theta) * r * shellRadius),
+      radius: districtRadius,
+      count
+    });
   });
-  const fallback = new THREE.Vector3(0, 0, 0);
-  const byId = new Map<string, NodeLayout>();
 
+  const byId = new Map<string, NodeLayout>();
+  const fallback = { center: new THREE.Vector3(), radius: 40, count: 0 };
+
+  // Group nodes per district so the intra-district spiral is deterministic per category.
+  const grouped = new Map<string, GraphNode[]>();
   for (const node of nodes) {
-    const center = centers.get(node.category) ?? fallback;
-    const jitter = 36 + rand() * 40;
-    const position = center
-      .clone()
-      .add(new THREE.Vector3((rand() - 0.5) * jitter * 2, (rand() - 0.5) * jitter * 1.5, (rand() - 0.5) * jitter * 2));
-    const radius = 1.7 + Math.min(5.2, Math.sqrt(node.degree + 1) * 1.3);
-    byId.set(node.id, {
-      node,
-      position,
-      color: new THREE.Color(categoryColor(node.category, categories)),
-      radius
+    if (!grouped.has(node.category)) grouped.set(node.category, []);
+    grouped.get(node.category)!.push(node);
+  }
+
+  for (const [cat, list] of grouped) {
+    const district = centers.get(cat) ?? fallback;
+    // Hubs first: the anchors sit near the district centre, leaves orbit outward.
+    const sorted = [...list].sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+    sorted.forEach((node, i) => {
+      const n = sorted.length;
+      // Sunflower spiral inside the district disc: even coverage, no visible rows or rings.
+      const ring = Math.sqrt((i + 0.5) / Math.max(n, 1));
+      const angle = i * 2.399963229728653; // golden angle in radians
+      const wobble = 0.82 + rand() * 0.36;
+      const spread = district.radius * ring * wobble;
+      const lift = (1 - ring) * district.radius * 0.34; // centre raised slightly: hubs sit in front
+      byId.set(node.id, {
+        node,
+        position: new THREE.Vector3(
+          district.center.x + Math.cos(angle) * spread,
+          district.center.y + lift + (rand() - 0.5) * district.radius * 0.18,
+          district.center.z + Math.sin(angle) * spread
+        ),
+        color: new THREE.Color(categoryColor(node.category, categories)),
+        radius: 2.2 + Math.min(5.6, Math.sqrt(node.degree + 1) * 1.45)
+      });
     });
   }
 
-  // A few link-relaxation passes so connected notes drift together.
-  const passes = 26;
-  for (let p = 0; p < passes; p += 1) {
+  /*
+   * Light link relaxation, anchored to each district so it can never merge districts: an edge pulls
+   * two connected notes together, but the district centre pulls every node back with more force the
+   * further it strays. Two passes; deterministic; O(edges).
+   */
+  const desired = 14 + forces.linkLength * 0.28;
+  for (let pass = 0; pass < 2; pass += 1) {
     for (const edge of edges) {
       const a = byId.get(edge.source);
       const b = byId.get(edge.target);
       if (!a || !b) continue;
+      if (a.node.category !== b.node.category) continue; // cross-district links stay visual, not structural
       const delta = b.position.clone().sub(a.position);
       const dist = delta.length() || 0.001;
-      const desired = 20 + forces.linkLength * 0.45;
-      const correction = delta.multiplyScalar(((dist - desired) / dist) * 0.06);
+      const correction = delta.multiplyScalar(((dist - desired) / dist) * 0.05);
       a.position.add(correction);
       b.position.sub(correction);
     }
   }
+  for (const entry of byId.values()) {
+    const district = centers.get(entry.node.category);
+    if (!district) continue;
+    const offset = entry.position.clone().sub(district.center);
+    const len = offset.length();
+    const limit = district.radius * 1.15;
+    if (len > limit) entry.position.copy(district.center).add(offset.multiplyScalar(limit / len));
+  }
+
   return [...byId.values()];
 }
 
@@ -152,6 +211,31 @@ function makeLabelSprite(text: string, color: string): THREE.Sprite {
 }
 
 /** Radial glow texture shared by the halo layer. */
+/**
+ * District halo texture: a wide, soft radial falloff. The node glow texture is deliberately tight (it
+ * has to sit behind a 2-unit sphere); a district needs a slow gradient or it reads as a hard disc.
+ */
+function makeHaloTexture(): THREE.Texture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    g.addColorStop(0, 'rgba(255,255,255,0.85)');
+    g.addColorStop(0.28, 'rgba(255,255,255,0.52)');
+    g.addColorStop(0.55, 'rgba(255,255,255,0.24)');
+    g.addColorStop(0.78, 'rgba(255,255,255,0.08)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.needsUpdate = true;
+  return texture;
+}
+
 function makeGlowTexture(inner = 'rgba(255,255,255,0.95)', mid = 'rgba(255,255,255,0.28)'): THREE.Texture {
   const size = 128;
   const canvas = document.createElement('canvas');
@@ -190,6 +274,10 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
   const highlightRef = useRef<{ selected: Set<string>; neighbours: Set<string> }>({ selected: new Set(), neighbours: new Set() });
   /** nodeId -> pulse start (ms). Real events only; each pulse expires on its own. */
   const activityRef = useRef<Map<string, number>>(new Map());
+  /** Node positions from the previous layout, used to ease a relayout instead of snapping. */
+  const prevPositionsRef = useRef<Map<string, [number, number, number]>>(new Map());
+  /** Identity of the current node set: the camera only re-fits when this changes. */
+  const lastNodeSetRef = useRef<string>('');
   const optionsRef = useRef(props.options);
   optionsRef.current = props.options;
 
@@ -220,7 +308,7 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x03060b, 0.0014);
+    scene.fog = new THREE.FogExp2(0x03060b, 0.00082);
 
     // Background starfield: deterministic, additive, confined to this scene.
     const starCount = props.lowPower ? 220 : 520;
@@ -238,6 +326,78 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     starGeometry.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
     const starMaterial = new THREE.PointsMaterial({ color: 0x9fe8ff, size: 2.6, sizeAttenuation: true, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false });
     scene.add(new THREE.Points(starGeometry, starMaterial));
+    /*
+     * District halos. One additive point per category, sized by its population and coloured with the
+     * district's own hue: ten points, one draw call, and the eye instantly reads "these are places"
+     * instead of "these are dots". Drawn before the nodes so it sits behind them.
+     */
+    const districtCounts = new Map<string, number>();
+    for (const entry of layout) districtCounts.set(entry.node.category, (districtCounts.get(entry.node.category) ?? 0) + 1);
+    const districtCentroids = new Map<string, THREE.Vector3>();
+    for (const entry of layout) {
+      const c = districtCentroids.get(entry.node.category) ?? new THREE.Vector3();
+      districtCentroids.set(entry.node.category, c);
+    }
+    for (const [cat, c] of districtCentroids) {
+      const members = layout.filter((e) => e.node.category === cat);
+      if (members.length === 0) continue;
+      c.set(0, 0, 0);
+      for (const m of members) c.add(m.position);
+      c.multiplyScalar(1 / members.length);
+    }
+    const haloCount = Math.max(districtCentroids.size, 1);
+    const haloPositions = new Float32Array(haloCount * 3);
+    const haloColors = new Float32Array(haloCount * 3);
+    const haloSizes = new Float32Array(haloCount);
+    let haloIndex = 0;
+    for (const [cat, c] of districtCentroids) {
+      const count = districtCounts.get(cat) ?? 1;
+      const tint = new THREE.Color(categoryColor(cat, categories));
+      haloPositions[haloIndex * 3] = c.x;
+      haloPositions[haloIndex * 3 + 1] = c.y;
+      haloPositions[haloIndex * 3 + 2] = c.z;
+      haloColors[haloIndex * 3] = tint.r;
+      haloColors[haloIndex * 3 + 1] = tint.g;
+      haloColors[haloIndex * 3 + 2] = tint.b;
+      // Population decides the glow, so the eye is drawn to where the knowledge actually is.
+      haloSizes[haloIndex] = 120 + Math.sqrt(count) * 74;
+      haloIndex += 1;
+    }
+    const haloGeometry = new THREE.BufferGeometry();
+    haloGeometry.setAttribute('position', new THREE.BufferAttribute(haloPositions, 3));
+    haloGeometry.setAttribute('color', new THREE.BufferAttribute(haloColors, 3));
+    haloGeometry.setAttribute('size', new THREE.BufferAttribute(haloSizes, 1));
+    const haloMaterial = new THREE.ShaderMaterial({
+      uniforms: { map: { value: makeHaloTexture() }, uOpacity: { value: props.lowPower ? 0.3 : 0.7 } },
+      vertexShader: `
+        attribute float size;
+        varying vec3 vColor;
+        void main() {
+          vColor = color;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = size * (420.0 / max(1.0, -mv.z));
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D map;
+        uniform float uOpacity;
+        varying vec3 vColor;
+        void main() {
+          float a = texture2D(map, gl_PointCoord).a;
+          if (a < 0.01) discard;
+          gl_FragColor = vec4(vColor, 1.0) * a * uOpacity;
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.AdditiveBlending,
+      vertexColors: true
+    });
+    const haloLayer = new THREE.Points(haloGeometry, haloMaterial);
+    scene.add(haloLayer);
+
     const camera = new THREE.PerspectiveCamera(52, width / height, 1, 4000);
     camera.position.set(0, 60, cameraState.current.distance);
 
@@ -319,21 +479,27 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     const glowLayer = new THREE.Points(glowGeometry, glowMaterial);
     scene.add(glowLayer);
 
-    // Edges
+    /*
+     * Edges, weighted by meaning. A link inside a district is structure and is drawn clearly; a link
+     * that crosses districts is a connection and is drawn faintly. Previously every edge had the same
+     * brightness, which turned ten districts into one grey tangle of long chords.
+     */
     const positions = new Float32Array(props.edges.length * 6);
     const colors = new Float32Array(props.edges.length * 6);
+    const intra = new THREE.Color(0x3fd0e6).multiplyScalar(0.55);
+    const cross = new THREE.Color(0x2a7d92).multiplyScalar(0.16);
     props.edges.forEach((edge, i) => {
       const a = layout[indexOf.get(edge.source) ?? -1];
       const b = layout[indexOf.get(edge.target) ?? -1];
       if (!a || !b) return;
       positions.set([a.position.x, a.position.y, a.position.z, b.position.x, b.position.y, b.position.z], i * 6);
-      const c = new THREE.Color(0x2aa8c0);
+      const c = a.node.category === b.node.category ? intra : cross;
       colors.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6);
     });
     const edgeGeometry = new THREE.BufferGeometry();
     edgeGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     edgeGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    const edgeMaterial = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.13, blending: THREE.AdditiveBlending });
+    const edgeMaterial = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.26, blending: THREE.AdditiveBlending });
     scene.add(new THREE.LineSegments(edgeGeometry, edgeMaterial));
 
     // Path highlight line (reused for tracing)
@@ -351,6 +517,7 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
       const sprite = makeLabelSprite(entry.node.title, categoryColor(entry.node.category, categories));
       sprite.position.copy(entry.position).add(new THREE.Vector3(0, -(entry.radius + 2.8), 0));
       sprite.visible = props.options.labels && props.nodes.length < 900;
+      sprite.userData.nodeId = entry.node.id;
       scene.add(sprite);
       labels.push(sprite);
     }
@@ -367,14 +534,91 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     });
     const breathe = !props.lowPower && !props.reducedMotion && layout.length <= 2000;
 
+    /*
+     * Relayout tween. Dragging the force sliders used to rebuild the whole scene and teleport every
+     * node; now the previous positions are remembered by node id and the new layout is eased in from
+     * them, so a relayout reads as the graph rearranging itself. New nodes fade in from their own
+     * position rather than flying across the scene.
+     */
+    const previous = prevPositionsRef.current;
+    const tweenFrom = new Float32Array(layout.length * 3);
+    const tweenTo = new Float32Array(layout.length * 3);
+    let tweenActive = previous.size > 0;
+    layout.forEach((entry, i) => {
+      const old = previous.get(entry.node.id);
+      tweenFrom[i * 3] = old ? old[0] : entry.position.x;
+      tweenFrom[i * 3 + 1] = old ? old[1] : entry.position.y;
+      tweenFrom[i * 3 + 2] = old ? old[2] : entry.position.z;
+      tweenTo[i * 3] = entry.position.x;
+      tweenTo[i * 3 + 1] = entry.position.y;
+      tweenTo[i * 3 + 2] = entry.position.z;
+      if (!old) tweenActive = false;
+    });
+    const tweenStart = performance.now();
+    const tweenMs = props.reducedMotion ? 1 : 620;
+    prevPositionsRef.current = new Map(layout.map((e) => [e.node.id, [e.position.x, e.position.y, e.position.z] as [number, number, number]]));
+
     stateRef.current = { renderer, scene, camera, mesh, edgeGeometry, pathLine, labels, layout, indexOf, glowLayer, disposed: false };
 
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let dragging = false;
+
+    /*
+     * Hover readout. The captions are budgeted to the strongest hubs; hovering is how the other hundred
+     * nodes become legible. A plain DOM element is used instead of a sprite so the text stays crisp at
+     * any zoom and costs nothing to redraw.
+     */
+    const tip = document.createElement('div');
+    tip.className = 'galaxy-tip';
+    tip.style.display = 'none';
+    host.appendChild(tip);
+    let hoveredIndex: number | null = null;
+    let lastHoverAt = 0;
     let lastX = 0;
     let lastY = 0;
     let moved = 0;
+
+    const onHoverMove = (e: PointerEvent): void => {
+      if (dragging) return;
+      const now = performance.now();
+      if (now - lastHoverAt < 80) return; // raycasting a 126-node mesh is cheap, but not free
+      lastHoverAt = now;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObject(mesh, false);
+      const hit = hits[0];
+      const index = hit && hit.instanceId !== undefined ? hit.instanceId : null;
+      if (index === hoveredIndex) {
+        if (index !== null) {
+          tip.style.left = `${e.clientX - rect.left + 14}px`;
+          tip.style.top = `${e.clientY - rect.top + 12}px`;
+        }
+        return;
+      }
+      // Restore the node that was hovered a moment ago.
+      if (hoveredIndex !== null) {
+        const prev = layout[hoveredIndex];
+        if (prev) mesh.setColorAt(hoveredIndex, baseNodeColor(prev, highlightRef.current.selected, highlightRef.current.neighbours, optionsRef.current.focusMode, new THREE.Color()));
+      }
+      hoveredIndex = index;
+      if (index === null) {
+        tip.style.display = 'none';
+      } else {
+        const entry = layout[index];
+        if (entry) {
+          tip.textContent = `${entry.node.title} · ${entry.node.category} · ${entry.node.degree} link${entry.node.degree === 1 ? '' : 's'}`;
+          tip.style.display = 'block';
+          tip.style.left = `${e.clientX - rect.left + 14}px`;
+          tip.style.top = `${e.clientY - rect.top + 12}px`;
+          mesh.setColorAt(index, new THREE.Color(0xbdf6ff));
+        }
+      }
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    };
+    renderer.domElement.addEventListener('pointermove', onHoverMove);
 
     const onPointerDown = (e: PointerEvent): void => {
       dragging = true;
@@ -419,16 +663,25 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
 
-    // Fit camera to the cluster bounds.
+    /*
+     * Fit the camera to the bounds only when the set of nodes changes. Moving the force sliders used to
+     * re-fit and yank the view; the composition should hold while the graph rearranges underneath it.
+     */
     const bounds = new THREE.Box3();
     layout.forEach((entry) => bounds.expandByPoint(entry.position));
     const size = bounds.getSize(new THREE.Vector3()).length() || 200;
-    cameraState.current.distance = Math.min(1500, Math.max(200, size * 0.82));
+    const nodeSetKey = `${layout.length}:${layout.reduce((acc, e) => (acc * 33 + hashString(e.node.id)) % 2147483647, 7)}`;
+    if (nodeSetKey !== lastNodeSetRef.current) {
+      cameraState.current.distance = Math.min(1500, Math.max(200, size * 0.6));
+      lastNodeSetRef.current = nodeSetKey;
+    }
 
     let frames = 0;
     let lastStat = performance.now();
     let drawAccum = 0;
     let running = true;
+    let slowSeconds = 0;
+    let degraded = false;
 
     const render = (): void => {
       if (!running || stateRef.current?.disposed) return;
@@ -461,6 +714,47 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
         mesh.scale.setScalar(1);
       }
 
+      if (tweenActive) {
+        const t = Math.min(1, (performance.now() - tweenStart) / tweenMs);
+        const ease = 1 - Math.pow(1 - t, 3);
+        for (let i = 0; i < layout.length * 3; i += 1) {
+          basePositions[i] = tweenFrom[i]! + (tweenTo[i]! - tweenFrom[i]!) * ease;
+        }
+        // Labels ride along with their node, otherwise captions detach mid-flight.
+        for (let k = 0; k < labels.length; k += 1) {
+          const sprite = labels[k]!;
+          const id = (sprite.userData.nodeId as string | undefined) ?? null;
+          const idx = id ? indexOf.get(id) : undefined;
+          if (idx === undefined) continue;
+          sprite.position.set(basePositions[idx * 3]!, basePositions[idx * 3 + 1]! - (layout[idx]!.radius + 2.8), basePositions[idx * 3 + 2]!);
+        }
+        const tweenEdgePos = edgeGeometry.attributes.position as THREE.BufferAttribute | undefined;
+        if (tweenEdgePos) {
+          for (let e = 0; e < props.edges.length; e += 1) {
+            const edge = props.edges[e]!;
+            const ia = indexOf.get(edge.source);
+            const ib = indexOf.get(edge.target);
+            if (ia === undefined || ib === undefined) continue;
+            tweenEdgePos.setXYZ(e * 2, basePositions[ia * 3]!, basePositions[ia * 3 + 1]!, basePositions[ia * 3 + 2]!);
+            tweenEdgePos.setXYZ(e * 2 + 1, basePositions[ib * 3]!, basePositions[ib * 3 + 1]!, basePositions[ib * 3 + 2]!);
+          }
+          tweenEdgePos.needsUpdate = true;
+        }
+        // The glow cloud follows its nodes too, or the bloom is left behind.
+        const glowAttr = glowGeometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+        if (glowAttr) {
+          let gi = 0;
+          for (const entry of glowEntries) {
+            const idx = indexOf.get(entry.node.id);
+            if (idx === undefined) continue;
+            glowAttr.setXYZ(gi, basePositions[idx * 3]!, basePositions[idx * 3 + 1]!, basePositions[idx * 3 + 2]!);
+            gi += 1;
+          }
+          glowAttr.needsUpdate = true;
+        }
+        if (t >= 1) tweenActive = false;
+      }
+
       // Living nodes: a small deterministic float + scale breath. Positions stay
       // within ±1.5 units so labels and edges remain attached. Cheap: one matrix
       // write per node per frame, skipped entirely in reduced-motion/low-power.
@@ -480,6 +774,20 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
           mesh.setMatrixAt(i, dummy.matrix);
         }
         mesh.instanceMatrix.needsUpdate = true;
+
+        // Edges follow the breathing nodes on the same cheap path (272 segments is well under budget).
+        const edgePos = edgeGeometry.attributes.position as THREE.BufferAttribute | undefined;
+        if (!tweenActive && edgePos) {
+          for (let e = 0; e < props.edges.length; e += 1) {
+            const edge = props.edges[e]!;
+            const ia = indexOf.get(edge.source);
+            const ib = indexOf.get(edge.target);
+            if (ia === undefined || ib === undefined) continue;
+            edgePos.setXYZ(e * 2, basePositions[ia * 3]! + Math.sin(t * 0.37 + phases[ia]! * 1.7) * 1.1 * active, basePositions[ia * 3 + 1]! + Math.sin(t * 0.55 + phases[ia]!) * 1.5 * active, basePositions[ia * 3 + 2]! + Math.cos(t * 0.42 + phases[ia]!) * 1.1 * active);
+            edgePos.setXYZ(e * 2 + 1, basePositions[ib * 3]! + Math.sin(t * 0.37 + phases[ib]! * 1.7) * 1.1 * active, basePositions[ib * 3 + 1]! + Math.sin(t * 0.55 + phases[ib]!) * 1.5 * active, basePositions[ib * 3 + 2]! + Math.cos(t * 0.42 + phases[ib]!) * 1.1 * active);
+          }
+          edgePos.needsUpdate = true;
+        }
       }
 
       // Real activity pulses: brighten a node for ~1.6s after a genuine backend
@@ -522,6 +830,20 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
         frames = 0;
         drawAccum = 0;
         lastStat = now;
+
+        /*
+         * Adaptive tier. Measured, not assumed: after two consecutive slow seconds the renderer drops
+         * to 1x pixel ratio and hides captions, which is the difference between a usable graph and a
+         * stuttering one on a modest machine. It never silently claims a higher quality than it draws.
+         */
+        if (fps < 24) slowSeconds += 1;
+        else slowSeconds = 0;
+        if (slowSeconds >= 2 && !degraded) {
+          degraded = true;
+          renderer.setPixelRatio(1);
+          renderer.setSize(host.clientWidth || width, host.clientHeight || height, false);
+          for (const label of labels) label.visible = false;
+        }
       }
       requestAnimationFrame(render);
     };
@@ -545,6 +867,8 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointermove', onHoverMove);
+      if (tip.parentElement === host) host.removeChild(tip);
       renderer.domElement.removeEventListener('wheel', onWheel);
       mesh.geometry.dispose();
       material.dispose();

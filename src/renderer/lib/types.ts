@@ -55,6 +55,8 @@ export interface TaskDetail {
   gates: VerificationGateResult[];
   evidence: EvidenceRef[];
   result: TaskResult | null;
+  /** Persisted lifecycle: every state the task actually held, in order. */
+  transitions?: Array<{ from: TaskStatus | null; to: TaskStatus; reason: string | null; at: string }>;
 }
 
 export type {
