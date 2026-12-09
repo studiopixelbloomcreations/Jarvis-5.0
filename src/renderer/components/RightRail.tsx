@@ -8,6 +8,10 @@ interface Props {
   activeCategory: string | null;
   onCategory: (c: string | null) => void;
   reactorState: ReactorState;
+  /** Click-to-activate: the orb is a control, not a picture. */
+  orbHint: string;
+  orbBusy: boolean;
+  onOrbActivate: () => void;
   amplitude: number;
   muted: boolean;
   reducedMotion: boolean;
@@ -62,6 +66,9 @@ export default function RightRail(props: Props): JSX.Element {
           muted={props.muted}
           reducedMotion={props.reducedMotion}
           label={voiceLabel}
+          hint={props.orbHint}
+          busy={props.orbBusy}
+          onActivate={props.onOrbActivate}
         />
       </section>
 

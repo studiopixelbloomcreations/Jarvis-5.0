@@ -112,6 +112,9 @@ describe('Render — HUD components', () => {
         activeCategory={null}
         onCategory={() => undefined}
         reactorState="offline"
+        orbHint="Click to reconnect"
+        orbBusy={false}
+        onOrbActivate={() => undefined}
         amplitude={0}
         muted={false}
         reducedMotion

@@ -252,7 +252,17 @@ input[type='range']::-moz-range-thumb { width: 11px; height: 11px; border: none;
 .top-controls .btn { background: rgba(8, 18, 26, 0.78); }
 
 /* ------------------------------ reactor --------------------------- */
-.reactor-card { padding: 6px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.reactor-card {
+  padding: 6px; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  background: none; border: 0; width: 100%; font: inherit; color: inherit; cursor: pointer;
+  border-radius: 10px; transition: background .18s ease;
+}
+.reactor-card:hover:not(:disabled) { background: rgba(84, 214, 190, .05); }
+.reactor-card:focus-visible { outline: 1px solid rgba(84, 214, 190, .7); outline-offset: 2px; }
+.reactor-card:disabled { cursor: default; }
+.reactor-card[data-orb-state="connecting"] .reactor-caption,
+.reactor-card[data-orb-state="listening"] .reactor-caption { color: var(--accent, #54d6be); }
+.reactor-card[data-orb-state="error"] .reactor-caption { color: var(--bad, #ff6b6b); }
 .reactor-canvas { width: 100%; aspect-ratio: 1; display: block; }
 .reactor-caption { font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--dim); }
 .monitoring-bar {
@@ -566,3 +576,7 @@ pre.log {
 .lifecycle-step .label { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lifecycle-step .at { font-size: 9px; color: var(--dim, #6f8794); font-variant-numeric: tabular-nums; }
 .transitions li { padding: 2px 0; font-size: 11px; }
+
+/* The orb's click affordance: the state keeps the caption, the action gets the line below it. */
+.reactor-hint { font-size: 9px; letter-spacing: .08em; color: var(--dim, #6f8794); text-align: center; margin-top: -4px; }
+.reactor-card:hover:not(:disabled) .reactor-hint { color: var(--accent, #54d6be); }

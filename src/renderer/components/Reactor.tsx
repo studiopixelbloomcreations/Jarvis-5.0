@@ -1,7 +1,12 @@
 import { useEffect, useRef } from 'react';
+import type { ReactorState } from '../lib/orb';
 
-export type ReactorState = 'idle' | 'listening' | 'thinking' | 'executing' | 'verifying' | 'speaking' | 'blocked' | 'offline';
+export type { ReactorState };
 
+/*
+ * The palette is the original one; the new states reuse its hues rather than introducing a second
+ * visual language, so the orb looks exactly as it did and only its behaviour is new.
+ */
 const STATE_COLOR: Record<ReactorState, string> = {
   idle: '#1f93b0',
   listening: '#35e6ff',
@@ -10,7 +15,12 @@ const STATE_COLOR: Record<ReactorState, string> = {
   verifying: '#ffb020',
   speaking: '#4fe0ff',
   blocked: '#ff8a4c',
-  offline: '#40515c'
+  offline: '#40515c',
+  connecting: '#8b6cff',
+  ready: '#35e6ff',
+  interrupted: '#ffb020',
+  error: '#ff6b6b',
+  disconnected: '#40515c'
 };
 
 interface Props {
@@ -20,9 +30,15 @@ interface Props {
   muted: boolean;
   reducedMotion: boolean;
   label: string;
+  /** What a click does right now, in words. */
+  hint?: string;
+  /** Click-to-activate. Absent only if the caller genuinely cannot act. */
+  onActivate?: () => void;
+  /** Activation is refused (e.g. already connecting) but the orb still reports why. */
+  busy?: boolean;
 }
 
-export default function Reactor({ state, amplitude, muted, reducedMotion, label }: Props): JSX.Element {
+export default function Reactor({ state, amplitude, muted, reducedMotion, label, hint, onActivate, busy }: Props): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef({ state, amplitude, muted, reducedMotion });
   stateRef.current = { state, amplitude, muted, reducedMotion };
@@ -145,11 +161,21 @@ export default function Reactor({ state, amplitude, muted, reducedMotion, label 
   }, [label]);
 
   return (
-    <div className="reactor-card">
+    <button
+      type="button"
+      className={`reactor-card${busy ? ' reactor-busy' : ''}`}
+      onClick={onActivate}
+      disabled={!onActivate}
+      title={hint ?? undefined}
+      aria-label={hint ? `Orb: ${hint}` : 'Orb'}
+      aria-pressed={state === 'listening' || state === 'speaking'}
+      data-orb-state={state}
+    >
       <canvas ref={canvasRef} className="reactor-canvas" aria-hidden="true" />
       <div className="reactor-caption" aria-live="polite">
         {muted ? 'microphone muted' : state}
       </div>
-    </div>
+      {hint && !muted && <div className="reactor-hint">{hint}</div>}
+    </button>
   );
 }

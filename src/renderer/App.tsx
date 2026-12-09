@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import Galaxy from './components/Galaxy';
 import LeftRail from './components/LeftRail';
 import RightRail from './components/RightRail';
@@ -11,7 +11,7 @@ import MemoryPanel from './panels/MemoryPanel';
 import IncidentsPanel from './panels/IncidentsPanel';
 import EvolutionPanel from './panels/EvolutionPanel';
 import ResultOverlay from './components/ResultOverlay';
-import type { ReactorState } from './components/Reactor';
+import { clickIntent, INITIAL_ORB, ORB_HINT, orbReducer, toReactorState, type OrbMachineState } from './lib/orb';
 import { api, getToken, login, post } from './lib/api';
 import { EventSocket, type ConnectionState } from './lib/ws';
 import { useVoice } from './lib/useVoice';
@@ -265,6 +265,43 @@ export default function App(): JSX.Element {
     }
   };
 
+  /**
+   * One click, one action, decided by the orb's own state. There is no "maybe" path: if voice cannot
+   * open, the reason is surfaced and the orb holds the error state until the owner retries.
+   */
+  const onOrbActivate = async (): Promise<void> => {
+    const intent = clickIntent(orb.state);
+    if (intent === 'none') return;
+    if (intent === 'stop_voice') {
+      voice.stopMic();
+      orbSignal('activate');
+      pushActivity('microphone closed from the orb');
+      return;
+    }
+    if (intent === 'interrupt') {
+      voice.bargeIn();
+      orbSignal('barge_in');
+      pushActivity('interrupted the reply from the orb');
+      return;
+    }
+    orbSignal('activate');
+    try {
+      const r = await post<{ ok: boolean; detail: string }>('/api/voice/start', {});
+      if (!r.ok) {
+        orbSignal('session_failed', r.detail);
+        setToast(r.detail);
+        return;
+      }
+      await voice.startMic();
+      orbSignal('session_opened');
+      pushActivity('voice session started from the orb');
+    } catch (e) {
+      const message = (e as Error).message;
+      orbSignal('session_failed', message);
+      setToast(message);
+    }
+  };
+
   const onStop = (): void => {
     voice.bargeIn();
     const running = tasks.find((t) => ['RUNNING', 'PLANNING', 'VERIFYING', 'WAITING_FOR_PERMISSION'].includes(t.status));
@@ -330,19 +367,39 @@ export default function App(): JSX.Element {
     return nodes.filter((n) => ids.has(n.id));
   }, [graph, nodes, selectedNode]);
 
-  const runningTask = tasks.find((t) => ['RUNNING', 'PLANNING', 'VERIFYING'].includes(t.status));
-  const reactorState: ReactorState = useMemo(() => {
-    if (voice.micState === 'denied') return 'blocked';
-    if (status?.voice.state === 'UNCONFIGURED') return 'offline';
-    if (status?.voice.state === 'SPEAKING') return 'speaking';
-    if (voice.micState === 'active') return 'listening';
-    if (runningTask) {
-      if (runningTask.status === 'VERIFYING') return 'verifying';
-      return 'executing';
-    }
-    if (tasks[0] && ['BLOCKED', 'FAILED'].includes(tasks[0].status)) return 'blocked';
-    return 'idle';
-  }, [runningTask, status?.voice.state, tasks, voice.micState]);
+  const runningTask = tasks.find((t) => ['RUNNING', 'PLANNING', 'AWAITING_TOOL', 'VERIFYING', 'RETRYING'].includes(t.status));
+
+  /*
+   * The orb runs on its own state machine (lib/orb.ts). Real signals feed it; the visual language is
+   * untouched. An event the machine refuses is dropped by the reducer instead of painting a lie.
+   */
+  const [orb, dispatchOrb] = useReducer(orbReducer, INITIAL_ORB);
+  const orbSignal = useCallback((event: Parameters<typeof orbReducer>[1]['event'], detail?: string) => {
+    dispatchOrb({ event, detail });
+  }, []);
+
+  useEffect(() => {
+    orbSignal(connState === 'open' ? 'socket_up' : 'socket_down');
+  }, [connState, orbSignal]);
+
+  useEffect(() => {
+    if (voice.micState === 'active') orbSignal('mic_live');
+    if (voice.micState === 'denied' || voice.micState === 'error') orbSignal('session_failed', 'The microphone was refused or failed to open.');
+  }, [voice.micState, orbSignal]);
+
+  useEffect(() => {
+    const state = status?.voice.state;
+    if (state === 'SPEAKING') orbSignal('speech_started');
+    else if (state === 'UNCONFIGURED') orbSignal('session_failed', 'Gemini Live is not configured, so voice cannot open.');
+    else if (state === 'IDLE' || state === 'CLOSED') orbSignal('speech_ended');
+  }, [status?.voice.state, orbSignal]);
+
+  useEffect(() => {
+    orbSignal(runningTask ? 'task_started' : 'task_finished');
+  }, [Boolean(runningTask), orbSignal]);
+
+  const orbReactorState = toReactorState(orb.state, Boolean(runningTask), runningTask?.status === 'VERIFYING');
+  const reactorState = orbReactorState;
 
   const statusLine = useMemo(() => {
     const bits: string[] = [];
@@ -471,6 +528,9 @@ export default function App(): JSX.Element {
         activeCategory={activeCategory}
         onCategory={setActiveCategory}
         reactorState={reactorState}
+        orbHint={ORB_HINT[orb.state]}
+        orbBusy={orb.state === 'connecting'}
+        onOrbActivate={() => void onOrbActivate()}
         amplitude={voice.amplitude}
         muted={status?.voice.micMuted ?? false}
         reducedMotion={reducedMotion}
