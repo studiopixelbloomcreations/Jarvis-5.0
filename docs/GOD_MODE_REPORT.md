@@ -162,13 +162,25 @@ including uncommitted WIP), `app-data.tar.gz` (SQLite + workspace, credential fi
 | `ff827ae` | BOM indexing fix + graph degree aggregation |
 | `a8d4794` | layer docs, inventory, report, Systems unmount guard |
 | `7fb1bf8`..`34dd26b` | the preserved Phase 4 line from the remote (8 commits, merged — not rewritten) |
-| merge commit | `git merge origin/master`; conflicts resolved by keeping both sides: Workshop lifecycle **and** flight recorder, both CSS sets, generated scenario evidence taken from the remote |
+| merge commit | `a49359f` — `git merge origin/master`; conflicts resolved by keeping both sides: Workshop lifecycle **and** flight recorder, both CSS sets, generated scenario evidence taken from the remote |
 | final docs commit | records the merge hash, the 14/14 independent run and push verification |
 
 ## 18. Push
 
-See the final section of the chat transcript and `git ls-remote origin master`; the local and remote
-heads are recorded there. No force-push was used and existing history is preserved.
+Pushed to `origin master` **without force**:
+
+```
+34dd26b..a49359f  master -> master
+```
+
+Fast-forward from the remote Phase-4 head `34dd26b` into merge commit `a49359f`; existing history is
+intact and nothing was rewritten. Authentication used this machine's existing Windows Credential
+Manager entry (`x-access-token@github.com`) non-interactively — **no token was read into the
+session, printed, or stored by this work**, and no credential was placed in a file, commit or log.
+
+Verified immediately after the push: `git ls-remote origin master` and local `HEAD` both returned
+`a49359f0578a4072eb8a562d976c2ad2953ef97d`. The documentation-only commit that follows is pushed to
+the same branch; the session summary records the final head.
 
 ## 19. Genuinely blocked / not verified
 
