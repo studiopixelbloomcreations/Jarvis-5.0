@@ -16,6 +16,7 @@ import type { FailureMemory } from './failures.js';
 import { BrainUnavailableError, NemotronBrain, type BrainPlan, type SpecialistRun } from './brain.js';
 import { getRole } from './roles.js';
 import { bus } from './events.js';
+import { checkTransition, type TransitionContext } from './task-machine.js';
 import { logger, redact } from './logging.js';
 import type {
   AgentRunSummary,
@@ -111,6 +112,7 @@ export class Orchestrator {
       conversationId: input.conversationId ?? null
     });
     this.running.set(taskId, { cancelled: false, paused: false });
+    this.db.recordTaskTransition({ taskId, from: null, to: 'PLANNING', reason: `Classified as ${intent} (${risk}).` });
     bus.publish({ type: 'task.updated', payload: { taskId, status: 'PLANNING' } });
     bus.publish({ type: 'task.event', payload: { taskId, phase: 'PLANNING', message: `Classified as ${intent} (${risk}).`, at: new Date().toISOString() } });
     void this.execute(taskId, input.text, plan);
@@ -153,6 +155,29 @@ export class Orchestrator {
     bus.publish({ type: 'task.event', payload: { taskId, phase, message: redact(message), at: new Date().toISOString() } });
   }
 
+  /**
+   * The single door for task status. A transition the state machine refuses is recorded as a refusal
+   * instead of being written, so the timeline can never show a state the system did not earn.
+   */
+  private transition(
+    taskId: string,
+    to: TaskStatus,
+    ctx: TransitionContext & { result?: TaskResult; completed?: boolean } = {}
+  ): boolean {
+    const from = (this.db.getTask(taskId)?.status ?? null) as TaskStatus | null;
+    const check = checkTransition(from, to, ctx);
+    if (!check.ok) {
+      logger.warn('task transition refused', { taskId, from, to, refusal: check.refusal });
+      this.db.audit({ actor: 'orchestrator', action: 'TASK_TRANSITION_REFUSED', target: taskId, decision: 'DENY', detail: check.refusal ?? '' });
+      this.emit(taskId, 'STATE_REFUSED', `${from ?? 'new task'} → ${to} refused: ${check.refusal ?? 'illegal transition'}`);
+      return false;
+    }
+    this.db.recordTaskTransition({ taskId, from, to, reason: ctx.reason });
+    this.db.setTaskStatus(taskId, to, { result: ctx.result, completed: ctx.completed });
+    bus.publish({ type: 'task.updated', payload: { taskId, status: to } });
+    return true;
+  }
+
   private async execute(taskId: string, requestText: string, plan: Plan): Promise<void> {
     const state = this.running.get(taskId)!;
     const runs = new Map<string, StepRun>();
@@ -162,8 +187,11 @@ export class Orchestrator {
     const artifacts: ArtifactRef[] = [];
 
     try {
-      this.db.setTaskStatus(taskId, plan.answerKind === 'CLARIFY' ? 'BLOCKED' : 'RUNNING');
-      bus.publish({ type: 'task.updated', payload: { taskId, status: plan.answerKind === 'CLARIFY' ? 'BLOCKED' : 'RUNNING' } });
+      if (plan.answerKind === 'CLARIFY') {
+        this.transition(taskId, 'BLOCKED', { reason: 'The request needs one detail before it can run.' });
+      } else {
+        this.transition(taskId, 'RUNNING', { reason: `Plan accepted: ${plan.steps.length} step(s).` });
+      }
 
       if (plan.answerKind === 'CLARIFY') {
         blockers.push({
@@ -246,8 +274,7 @@ export class Orchestrator {
       let gates: VerificationGateResult[] = [];
       let repairCycle = 0;
       for (;;) {
-        this.db.setTaskStatus(taskId, 'VERIFYING');
-        bus.publish({ type: 'task.updated', payload: { taskId, status: 'VERIFYING' } });
+        this.transition(taskId, 'VERIFYING', { reason: `Verification cycle ${repairCycle + 1}.` });
         this.emit(taskId, 'VERIFYING', `Running four verification gates (cycle ${repairCycle + 1}).`);
         gates = await this.verification.runAll({
           taskId,
@@ -273,6 +300,7 @@ export class Orchestrator {
         if (failedGates.length === 0) break;
         if (repairCycle >= this.env.config.orchestration.repairCycles) break;
         repairCycle += 1;
+        this.transition(taskId, 'RETRYING', { reason: `Bounded repair after gate failure (${repairCycle}/${this.env.config.orchestration.repairCycles}).` });
         const inc = this.incidents.create({
           component: 'verification',
           expected: 'All four gates pass for the task result.',
@@ -430,17 +458,18 @@ export class Orchestrator {
         return run;
       }
 
+      // The task is waiting on a capability, not running: say so rather than hiding it under RUNNING.
+      this.transition(taskId, 'AWAITING_TOOL', { reason: `Invoking ${spec.toolId}.` });
       let result = await this.tools.invoke({ toolId: spec.toolId, input: spec.input, taskId, stepId, actor: spec.agentId });
+      this.transition(taskId, 'RUNNING', { reason: `${spec.toolId} returned ${result.status}.` });
       if (result.status === 'CONFIRM_REQUIRED') {
         const confirmationId = `conf_${taskId}_${spec.key}`;
         this.db.createConfirmation({ id: confirmationId, taskId, stepId, capabilityId: result.capabilityId ?? spec.toolId, args: spec.input, preview: result.preview ?? spec.title });
-        this.db.setTaskStatus(taskId, 'WAITING_FOR_PERMISSION');
-        bus.publish({ type: 'task.updated', payload: { taskId, status: 'WAITING_FOR_PERMISSION' } });
+        this.transition(taskId, 'WAITING_FOR_PERMISSION', { reason: `${result.capabilityId ?? spec.toolId} needs the owner's approval.` });
         bus.publish({ type: 'task.confirmationRequired', payload: { taskId, confirmationId, capabilityId: result.capabilityId ?? spec.toolId, preview: result.preview ?? spec.title } });
         this.emit(taskId, 'WAITING_FOR_PERMISSION', `Awaiting your approval for ${result.capabilityId}.`);
         const approved = await this.awaitConfirmation(confirmationId);
-        this.db.setTaskStatus(taskId, 'RUNNING');
-        bus.publish({ type: 'task.updated', payload: { taskId, status: 'RUNNING' } });
+        this.transition(taskId, 'RUNNING', { reason: approved ? 'Approval received; resuming.' : 'Approval declined; unwinding the step.' });
         if (!approved) {
           run.status = 'BLOCKED';
           run.error = 'The owner did not approve this action.';
@@ -1237,7 +1266,21 @@ export class Orchestrator {
       spokenSummary: summary,
       completedAt: new Date().toISOString()
     };
-    this.db.setTaskStatus(taskId, status, { result, completed: true });
+    /*
+     * COMPLETE is only reachable with validation asserted. If a caller ever tries to finish a task
+     * without passing gates, the state machine refuses and the refusal is visible in the timeline.
+     */
+    const validated = status === 'COMPLETE' && gateResults.length === 4 && gateResults.every((g) => g.status === 'PASS');
+    const written = this.transition(taskId, status, {
+      result,
+      completed: true,
+      validated,
+      reason: status === 'COMPLETE' ? 'All four verification gates passed.' : `Ended ${status}: ${blockers[0]?.message ?? 'no blocker recorded'}`.slice(0, 300)
+    });
+    if (!written) {
+      // Never leave a task silently non-terminal: fall back to the honest terminal state it can reach.
+      this.transition(taskId, status === 'COMPLETE' ? 'PARTIAL' : 'FAILED', { result, completed: true, reason: 'Final status was refused by the state machine; recorded the honest fallback.' });
+    }
     if (status !== 'COMPLETE') {
       const failedSteps = allRuns.filter((r) => r.status !== 'DONE' && r.status !== 'SKIPPED');
       const failure = this.failures.record({

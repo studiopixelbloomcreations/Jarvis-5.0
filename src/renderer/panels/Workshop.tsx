@@ -2,6 +2,14 @@ import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import type { TaskDetail, TaskSummary } from '../lib/types';
 
+const STAGE_TEXT: Record<string, string> = {
+  PLANNING: 'Queued',
+  RUNNING: 'Running',
+  AWAITING_TOOL: 'Awaiting tool',
+  VERIFYING: 'Validating',
+  COMPLETE: 'Completed'
+};
+
 interface Props {
   tasks: TaskSummary[];
   selectedId: string | null;
@@ -159,6 +167,38 @@ export default function Workshop({ tasks, selectedId, onSelect, refreshKey, onCl
                     ))}
                   </tbody>
                 </table>
+              </div>
+
+              <div className="block">
+                <h4>Lifecycle</h4>
+                {/*
+                 * Rendered from the persisted transition log, not guessed from the current status: if a
+                 * task never validated, this strip shows it never reached validating.
+                 */}
+                <div className="lifecycle">
+                  {['PLANNING', 'RUNNING', 'AWAITING_TOOL', 'VERIFYING', 'COMPLETE'].map((stage) => {
+                    const hit = (detail.transitions ?? []).find((t) => t.to === stage);
+                    return (
+                      <div key={stage} className={`lifecycle-step${hit ? ' reached' : ''}${detail.task.status === stage ? ' current' : ''}`}>
+                        <span className="dot" />
+                        <span className="label">{STAGE_TEXT[stage] ?? stage}</span>
+                        <span className="at">{hit ? new Date(hit.at).toLocaleTimeString() : '—'}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+                {(detail.transitions ?? []).length > 0 && (
+                  <ul className="plain transitions">
+                    {detail.transitions!.slice(-8).map((t, i) => (
+                      <li key={i}>
+                        <span className="mono dim">{new Date(t.at).toLocaleTimeString()}</span>{' '}
+                        <span className="mono">{t.from ?? 'new'} → {t.to}</span>
+                        {t.reason && <span className="hint"> · {t.reason}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {(detail.transitions ?? []).length === 0 && <p className="hint">No transitions recorded for this task yet.</p>}
               </div>
 
               <div className="block">

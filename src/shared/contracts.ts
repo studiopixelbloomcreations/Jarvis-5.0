@@ -13,6 +13,12 @@ export const APP_VERSION = '5.0.0';
 export const TASK_STATUSES = [
   'PLANNING',
   'RUNNING',
+  // The spine the owner sees: queued -> running -> awaiting_tool -> validating -> completed.
+  // PLANNING is queued, VERIFYING is validating, COMPLETE is completed; these add the two states
+  // that were being papered over, plus the two deviation states that used to be silent.
+  'AWAITING_TOOL',
+  'RETRYING',
+  'NEEDS_AUTHORIZATION',
   'WAITING_FOR_PERMISSION',
   'WAITING_FOR_CONFIGURATION',
   'VERIFYING',

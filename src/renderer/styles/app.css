@@ -545,3 +545,24 @@ pre.log {
   overflow: auto;
   max-height: 360px;
 }
+
+/* Lifecycle strip: five stages drawn from the persisted transition log. */
+.lifecycle { display: flex; gap: 6px; margin: 6px 0 10px; }
+.lifecycle-step {
+  flex: 1;
+  border: 1px solid rgba(64, 120, 140, .18);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  opacity: .55;
+  min-width: 0;
+}
+.lifecycle-step.reached { opacity: 1; border-color: rgba(84, 214, 190, .35); }
+.lifecycle-step.current { border-color: rgba(84, 214, 190, .8); background: rgba(84, 214, 190, .07); }
+.lifecycle-step .dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(120, 160, 175, .5); }
+.lifecycle-step.reached .dot { background: var(--accent, #54d6be); }
+.lifecycle-step .label { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lifecycle-step .at { font-size: 9px; color: var(--dim, #6f8794); font-variant-numeric: tabular-nums; }
+.transitions li { padding: 2px 0; font-size: 11px; }

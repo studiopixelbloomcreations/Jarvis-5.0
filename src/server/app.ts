@@ -491,8 +491,20 @@ export function createApp(services: Services): express.Express {
       plan: services.orchestrator.getPlanFor(task.id),
       gates: services.db.listGates(task.id),
       evidence: services.db.listEvidence(task.id),
-      result: services.orchestrator.getTaskResult(task.id)
+      result: services.orchestrator.getTaskResult(task.id),
+      /* The persisted lifecycle: every state this task actually held, in order. */
+      transitions: services.db.listTaskTransitions(task.id),
+      artifacts: services.db.listArtifacts(task.id).map((a) => ({ id: a.id, kind: a.kind, title: a.title, createdAt: a.createdAt }))
     });
+  });
+
+  api.get('/tasks/:id/transitions', (req, res) => {
+    const id = String(req.params.id);
+    if (!services.db.getTask(id)) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    res.json({ transitions: services.db.listTaskTransitions(id) });
   });
 
   api.post('/tasks/:id/cancel', (req, res) => {

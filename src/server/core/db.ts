@@ -374,6 +374,20 @@ CREATE TABLE IF NOT EXISTS watch_state (
 `
   },
   {
+    id: '006_task_transitions',
+    sql: `
+      CREATE TABLE IF NOT EXISTS task_transitions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL,
+        from_status TEXT,
+        to_status TEXT NOT NULL,
+        reason TEXT,
+        at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_transitions_task ON task_transitions(task_id, id);
+    `
+  },
+  {
     id: '005_artifacts',
     sql: `
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -792,6 +806,20 @@ export class Db {
   listRecentArtifacts(limit = 50): ArtifactRef[] {
     const rows = this.db.prepare('SELECT * FROM artifacts ORDER BY created_at DESC LIMIT ?').all(limit);
     return rows.map((r) => this.artifactFromRow(r as never));
+  }
+
+  recordTaskTransition(t: { taskId: string; from: TaskStatus | null; to: TaskStatus; reason?: string; at?: string }): void {
+    this.db
+      .prepare('INSERT INTO task_transitions (task_id, from_status, to_status, reason, at) VALUES (?, ?, ?, ?, ?)')
+      .run(t.taskId, t.from ?? null, t.to, t.reason ?? null, t.at ?? new Date().toISOString());
+  }
+
+  /** The persisted lifecycle of one task: what actually happened, in order. */
+  listTaskTransitions(taskId: string): Array<{ from: TaskStatus | null; to: TaskStatus; reason: string | null; at: string }> {
+    const rows = this.db.prepare('SELECT from_status, to_status, reason, at FROM task_transitions WHERE task_id = ? ORDER BY id').all(taskId) as Array<{
+      from_status: TaskStatus | null; to_status: TaskStatus; reason: string | null; at: string;
+    }>;
+    return rows.map((r) => ({ from: r.from_status, to: r.to_status, reason: r.reason, at: r.at }));
   }
 
   listEvidence(taskId: string): EvidenceRef[] {
