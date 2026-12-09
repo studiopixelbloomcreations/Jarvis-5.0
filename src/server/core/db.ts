@@ -948,10 +948,22 @@ export class Db {
   }
 
   graphNodeRows(): Array<NoteRow & { degree: number }> {
+    // One aggregation over the link table instead of a correlated subquery per note. The old
+    // `from_id = n.id OR to_id = n.id` form could not use an index well and dominated
+    // /api/graph once a vault had a few thousand links.
     const raw = this.db
       .prepare(
-        `SELECT n.*, (SELECT COUNT(*) FROM note_links l WHERE l.from_id = n.id OR l.to_id = n.id) AS degree
-         FROM notes n ORDER BY n.updated_at DESC`
+        `WITH endpoints AS (
+           SELECT from_id AS note_id, id AS link_id FROM note_links
+           UNION ALL
+           SELECT to_id AS note_id, id AS link_id FROM note_links
+         ),
+         degree AS (
+           SELECT note_id, COUNT(DISTINCT link_id) AS c FROM endpoints GROUP BY note_id
+         )
+         SELECT n.*, COALESCE(degree.c, 0) AS degree
+         FROM notes n LEFT JOIN degree ON degree.note_id = n.id
+         ORDER BY n.updated_at DESC`
       )
       .all() as Array<Record<string, unknown>>;
     return raw.map((r) => ({ ...mapNote(r), degree: Number(r.degree ?? 0) }));

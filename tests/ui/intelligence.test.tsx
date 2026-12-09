@@ -4,6 +4,7 @@ import CommandPalette, { matchCommands } from '../../src/renderer/components/Com
 import InsightsPanel from '../../src/renderer/panels/InsightsPanel';
 import SystemsPanel from '../../src/renderer/panels/SystemsPanel';
 import Workshop from '../../src/renderer/panels/Workshop';
+import EvolutionPanel from '../../src/renderer/panels/EvolutionPanel';
 import type { GraphAnalytics, KnowledgeHealth, Observability, SearchResponse } from '../../src/renderer/lib/types';
 
 afterEach(() => {
@@ -140,6 +141,43 @@ describe('UI — insights and systems panels', () => {
     expect(screen.getByText(/5\/6/)).toBeTruthy();
     expect(screen.getByText('700 ms')).toBeTruthy();
     expect(screen.getByText('v20.0.0')).toBeTruthy();
+  });
+});
+
+describe('UI — evolution performance and playbooks', () => {
+  it('renders measured agent performance and signature playbooks', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : String(input);
+      if (url.includes('/api/evolution')) {
+        return json({
+          failures: { total: 2, unresolved: 1, recurring: 1, byCategory: [{ category: 'TOOL_ERROR', count: 2 }] },
+          recentFailures: [],
+          agents: { total: 1, byOrigin: { user: 1 }, byStatus: { IDLE: 1 } },
+          skills: { total: 0, published: 0, unverified: 0, byStatus: [] },
+          recovery: { total: 0, pending: 0, recovered: 0, escalated: 0 },
+          recentRecoveries: []
+        });
+      }
+      if (url.includes('/api/swarm/agents')) return json({ agents: [] });
+      if (url.includes('/api/skills')) return json({ skills: [] });
+      if (url.includes('/api/swarm/performance')) {
+        return json({
+          rows: [{ agentId: 'A22', name: 'File Organizer', role: 'file', steps: 4, done: 3, failed: 1, successRate: 0.75, avgDurationMs: 1500, toolCalls: 5, lastActivity: new Date().toISOString() }],
+          totals: { agents: 1, steps: 4, done: 3, failed: 1 }
+        });
+      }
+      return json({
+        playbooks: [{ signature: 'tool_error|uploader retry exhausted', category: 'TOOL_ERROR', occurrences: 2, verified: true, recurring: true, rootCause: 'no backoff', repair: 'added jittered backoff', verification: 'unit test passed', lastSeen: new Date().toISOString(), failureIds: ['f1', 'f2'] }],
+        totals: { signatures: 1, verified: 1, unresolved: 0 }
+      });
+    });
+    render(<EvolutionPanel onClose={() => undefined} />);
+    fireEvent.click(await screen.findByText('performance'));
+    expect(await screen.findByText('File Organizer')).toBeTruthy();
+    expect(screen.getByText('75%')).toBeTruthy();
+    fireEvent.click(screen.getByText('playbooks'));
+    expect(await screen.findByText('VERIFIED PLAYBOOK')).toBeTruthy();
+    expect(screen.getByText(/added jittered backoff/)).toBeTruthy();
   });
 });
 

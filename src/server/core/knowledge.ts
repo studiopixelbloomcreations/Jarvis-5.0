@@ -116,7 +116,12 @@ export class KnowledgeService {
           report.skipped.push(`${file} (exceeds ${this.env.config.knowledge.indexMaxFileBytes} bytes)`);
           continue;
         }
-        const raw = fs.readFileSync(file, 'utf8');
+        // Strip a UTF-8 BOM before anything else. Windows editors (Notepad, PowerShell
+        // `Out-File`, many generators) write one, and a leading BOM stops front matter and
+        // `# Heading` detection: the title silently fell back to the file name and every
+        // `[[wikilink]]` to that note failed to resolve. Normalising here fixes title,
+        // category, content hash and link resolution in one place.
+        const raw = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
         if (raw.includes('\u0000')) {
           report.skipped.push(`${file} (binary content)`);
           continue;
