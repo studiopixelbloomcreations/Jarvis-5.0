@@ -80,7 +80,14 @@ say "pushing ${HEAD_SHA:0:7} to ${BRANCH} ..."
 if [ -n "${GCM:-}" ] && [ "$PUSH_URL" = "$REPO_URL_DEFAULT" ]; then
   # Ask the credential manager for the stored github.com credential and push with it
   # directly: the token stays in memory, never on disk and never in .git/config.
-  TOKEN="$(printf 'protocol=https\nhost=github.com\n' | "$GCM" get 2>/dev/null | grep '^password=' | cut -d= -f2-)"
+  # Without a username hint GCM prompts to disambiguate between stored accounts and
+  # hangs this script forever, so every query names a candidate explicitly.
+  TOKEN=""
+  for user in "x-access-token" "studiopixelbloomcreations"; do
+    if [ -z "$TOKEN" ]; then
+      TOKEN="$(printf 'protocol=https\nhost=github.com\nusername=%s\n' "$user" | "$GCM" --no-ui get 2>/dev/null | grep '^password=' | cut -d= -f2-)"
+    fi
+  done
   if [ -n "$TOKEN" ]; then
     PUSH_URL="https://x-access-token:${TOKEN}@github.com/${REPO_SLUG}.git"
   fi
