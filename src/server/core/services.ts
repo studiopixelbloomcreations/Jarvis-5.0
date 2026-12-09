@@ -11,6 +11,7 @@ import { McpService } from './mcp.js';
 import { VoiceService } from './voice.js';
 import { UpdateService } from './updates.js';
 import { Orchestrator } from './orchestrator.js';
+import { buildInventory } from './artifacts.js';
 import { WorkspaceWatcher } from './watcher.js';
 import { KnowledgeIntelligence } from './intelligence.js';
 import { ToolGateway } from '../tools/index.js';
@@ -95,5 +96,7 @@ export function createServices(env: Env): Services {
       void intelligence.processQueue(1).catch((err) => logger.warn('queue drain failed', { error: (err as Error).message }));
     }
   });
+  // The inventory report reads all four registries, which only createServices holds.
+  orchestrator.setInventoryProvider(() => buildInventory({ tools, skills, agents, failures }));
   return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, brain, mcp, voice, updates, orchestrator, tools, watcher, intelligence, failures, agents, skills, recovery };
 }

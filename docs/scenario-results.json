@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T07:03:13.662Z",
+  "at": "2026-12-09T16:52:33.427Z",
   "base": "http://localhost:4173/api",
   "pass": 30,
   "fail": 0,
@@ -9,13 +9,13 @@
       "id": "S01",
       "label": "failure memory is queryable",
       "pass": true,
-      "detail": "20 record(s), stats={\"total\":20,\"unresolved\":20,\"recurring\":5,\"byCategory\":[{\"category\":\"SKILL_FAILURE\",\"count\":10},{\"category\":\"PERMISSION\",\"count\":4},{\"category\":\"TOOL_ERROR\",\"count\":3},{\"category\":\"AGENT_FAILURE\",\"count\":3}]}"
+      "detail": "37 record(s), stats={\"total\":37,\"unresolved\":32,\"recurring\":13,\"byCategory\":[{\"category\":\"SKILL_FAILURE\",\"count\":14},{\"category\":\"AGENT_FAILURE\",\"count\":8},{\"category\":\"PERMISSION\",\"count\":6},{\"category\":\"TOOL_ERROR\",\"count\":3},{\"category\":\"VERIFICATION\",\"count\":2},{\"category\":\"UNKNOWN\",\"count\":2},{\"category\":\"MODEL_ERROR\",\"count\":2}]}"
     },
     {
       "id": "S02",
       "label": "failures carry a root cause or explain its absence",
       "pass": true,
-      "detail": "7 annotated"
+      "detail": "20 annotated"
     },
     {
       "id": "S03",
@@ -27,7 +27,7 @@
       "id": "S04",
       "label": "recurrence is detected rather than duplicated blindly",
       "pass": true,
-      "detail": "5 recurring, 20 unresolved"
+      "detail": "13 recurring, 32 unresolved"
     },
     {
       "id": "S05",
@@ -45,13 +45,13 @@
       "id": "S07",
       "label": "an owner can create an agent",
       "pass": true,
-      "detail": "agent_cdb00bab-e"
+      "detail": "agent_f1d67c2b-1"
     },
     {
       "id": "S08",
       "label": "a parent agent can spawn a subagent",
       "pass": true,
-      "detail": "agent_0a9152dc-2"
+      "detail": "agent_8816888c-8"
     },
     {
       "id": "S09",
@@ -69,7 +69,7 @@
       "id": "S11",
       "label": "duplicate names under the same parent are rejected",
       "pass": true,
-      "detail": "An agent named \"Coordinator 1796713386976\" already exists under that parent."
+      "detail": "An agent named \"Coordinator 1796835141952\" already exists under that parent."
     },
     {
       "id": "S12",
@@ -105,7 +105,7 @@
       "id": "S17",
       "label": "agent statistics count real tool calls",
       "pass": true,
-      "detail": "{\"runs\":1,\"completed\":1,\"failed\":0,\"toolCalls\":2,\"lastRunAt\":\"2026-12-08T07:03:07.006Z\",\"lastError\":null}"
+      "detail": "{\"runs\":1,\"completed\":1,\"failed\":0,\"toolCalls\":2,\"lastRunAt\":\"2026-12-09T16:52:21.978Z\",\"lastError\":null}"
     },
     {
       "id": "S18",
@@ -117,7 +117,7 @@
       "id": "S19",
       "label": "a skill is built through the lifecycle",
       "pass": true,
-      "detail": "status=VERIFIED id=skl_4bc875c9-2"
+      "detail": "status=VERIFIED id=skl_a6f0e7c1-3"
     },
     {
       "id": "S20",
@@ -129,7 +129,7 @@
       "id": "S21",
       "label": "an unpublished skill refuses to run",
       "pass": true,
-      "detail": "Skill \"Write marker 1796713393620\" is VERIFIED; only a PUBLISHED skill may run."
+      "detail": "Skill \"Write marker 1796835153381\" is VERIFIED; only a PUBLISHED skill may run."
     },
     {
       "id": "S22",
@@ -165,7 +165,7 @@
       "id": "S27",
       "label": "recovery records are durable and queryable",
       "pass": true,
-      "detail": "2 record(s), stats={\"total\":2,\"pending\":0,\"recovered\":0,\"escalated\":2,\"failed\":0}"
+      "detail": "11 record(s), stats={\"total\":11,\"pending\":0,\"recovered\":3,\"escalated\":8,\"failed\":0}"
     },
     {
       "id": "S28",
@@ -177,13 +177,13 @@
       "id": "S29",
       "label": "every recovery reports an honest terminal state",
       "pass": true,
-      "detail": "2 in flight/terminal"
+      "detail": "11 in flight/terminal"
     },
     {
       "id": "S30",
       "label": "transparency endpoint aggregates everything",
       "pass": true,
-      "detail": "{\"f\":23,\"a\":20,\"s\":18,\"r\":2}"
+      "detail": "{\"f\":40,\"a\":20,\"s\":24,\"r\":11}"
     }
   ]
 }

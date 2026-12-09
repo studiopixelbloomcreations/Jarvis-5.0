@@ -14,8 +14,7 @@ import type {
   StepStatus,
   TaskResult,
   TaskStatus,
-  VerificationGateResult
-} from '../../shared/contracts.js';
+  VerificationGateResult, ArtifactRef } from '../../shared/contracts.js';
 
 export interface TaskRow {
   id: string;
@@ -375,6 +374,26 @@ CREATE TABLE IF NOT EXISTS watch_state (
 `
   },
   {
+    id: '005_artifacts',
+    sql: `
+CREATE TABLE IF NOT EXISTS artifacts (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT,
+  content TEXT,
+  rows_json TEXT,
+  columns_json TEXT,
+  language TEXT,
+  path TEXT,
+  bytes INTEGER,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id, created_at);
+`
+  },
+  {
     id: '004_self_evolution',
     sql: `
 CREATE TABLE IF NOT EXISTS failures (
@@ -701,6 +720,78 @@ export class Db {
       .prepare('INSERT INTO evidence (id, task_id, step_id, kind, title, body_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(e.id, e.taskId, e.stepId ?? null, e.kind, e.title, JSON.stringify(e.body), createdAt);
     return { id: e.id, taskId: e.taskId, stepId: e.stepId, kind: e.kind, title: e.title, body: e.body, createdAt };
+  }
+
+  addArtifact(a: {
+    id: string;
+    taskId: string;
+    kind: ArtifactRef['kind'];
+    title: string;
+    summary?: string;
+    content?: string;
+    rows?: Array<Record<string, string | number | boolean | null>>;
+    columns?: string[];
+    language?: string;
+    path?: string;
+    bytes?: number;
+  }): ArtifactRef {
+    const createdAt = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO artifacts (id, task_id, kind, title, summary, content, rows_json, columns_json, language, path, bytes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        a.id,
+        a.taskId,
+        a.kind,
+        a.title,
+        a.summary ?? null,
+        a.content ?? null,
+        a.rows ? JSON.stringify(a.rows) : null,
+        a.columns ? JSON.stringify(a.columns) : null,
+        a.language ?? null,
+        a.path ?? null,
+        a.bytes ?? (a.content ? Buffer.byteLength(a.content, 'utf8') : null),
+        createdAt
+      );
+    return { ...a, bytes: a.bytes ?? (a.content ? Buffer.byteLength(a.content, 'utf8') : undefined), createdAt };
+  }
+
+  private artifactFromRow(r: {
+    id: string; task_id: string; kind: string; title: string; summary: string | null; content: string | null;
+    rows_json: string | null; columns_json: string | null; language: string | null; path: string | null;
+    bytes: number | null; created_at: string;
+  }): ArtifactRef {
+    return {
+      id: r.id,
+      taskId: r.task_id,
+      kind: r.kind as ArtifactRef['kind'],
+      title: r.title,
+      summary: r.summary ?? undefined,
+      content: r.content ?? undefined,
+      rows: r.rows_json ? (JSON.parse(r.rows_json) as ArtifactRef['rows']) : undefined,
+      columns: r.columns_json ? (JSON.parse(r.columns_json) as string[]) : undefined,
+      language: r.language ?? undefined,
+      path: r.path ?? undefined,
+      bytes: r.bytes ?? undefined,
+      createdAt: r.created_at
+    };
+  }
+
+  getArtifact(id: string): ArtifactRef | null {
+    const row = this.db.prepare('SELECT * FROM artifacts WHERE id = ?').get(id);
+    return row ? this.artifactFromRow(row as never) : null;
+  }
+
+  listArtifacts(taskId: string): ArtifactRef[] {
+    const rows = this.db.prepare('SELECT * FROM artifacts WHERE task_id = ? ORDER BY created_at').all(taskId);
+    return rows.map((r) => this.artifactFromRow(r as never));
+  }
+
+  listRecentArtifacts(limit = 50): ArtifactRef[] {
+    const rows = this.db.prepare('SELECT * FROM artifacts ORDER BY created_at DESC LIMIT ?').all(limit);
+    return rows.map((r) => this.artifactFromRow(r as never));
   }
 
   listEvidence(taskId: string): EvidenceRef[] {

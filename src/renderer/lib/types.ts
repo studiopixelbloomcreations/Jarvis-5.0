@@ -11,8 +11,11 @@ import type {
   VerificationGateResult,
   VoiceStatus,
   McpServerInfo,
-  AgentInfo
+  AgentInfo,
+  ArtifactRef
 } from '../../shared/contracts';
+
+export type { ArtifactRef };
 
 export interface StatusResponse {
   version: string;

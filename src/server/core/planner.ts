@@ -33,6 +33,7 @@ export type StepKind =
   | 'backup'
   | 'research_synthesis'
   | 'model_answer'
+  | 'registry_inventory'
   | 'brain_orchestrate';
 
 export interface StepSpec {
@@ -67,7 +68,7 @@ export interface Plan {
   risk: 'READ_ONLY' | 'SAFE_REVERSIBLE' | 'SENSITIVE' | 'HIGH_IMPACT';
   criteria: Criterion[];
   steps: StepSpec[];
-  answerKind: 'SEARCH' | 'CHAT' | 'MEMORY' | 'NOTE' | 'TELEMETRY' | 'CALC' | 'REMINDER' | 'INDEX' | 'FILE' | 'SHELL' | 'WEB' | 'LAUNCH' | 'BACKUP' | 'RESEARCH' | 'CLARIFY' | 'UNSUPPORTED' | 'AGENT';
+  answerKind: 'SEARCH' | 'CHAT' | 'INVENTORY' | 'MEMORY' | 'NOTE' | 'TELEMETRY' | 'CALC' | 'REMINDER' | 'INDEX' | 'FILE' | 'SHELL' | 'WEB' | 'LAUNCH' | 'BACKUP' | 'RESEARCH' | 'CLARIFY' | 'UNSUPPORTED' | 'AGENT';
   needsModel: boolean;
 }
 
@@ -122,6 +123,14 @@ export function classify(text: string): { intent: string; risk: Plan['risk'] } {
    * telemetry, so the owner asked how JARVIS was and got a CPU and memory readout - the personality
    * never reached the model at all. Status must be requested explicitly now.
    */
+  /*
+   * "List all the available capabilities in your registry" is answered from the live registries, not by
+   * asking a model what it thinks it can do. The words that ask for an inventory are specific enough to
+   * route deterministically, which also means the answer cannot be hallucinated.
+   */
+  if (/(capabilit(y|ies)|registr(y|ies)|tools?|skills?|agents?)\b/.test(t) && /(list|show|what|which|available|inventory|enumerate|all)\b/.test(t) && !/(note|knowledge|memory|file|folder)/.test(t)) {
+    return { intent: 'registry.inventory', risk: 'READ_ONLY' };
+  }
   if (isSmallTalk(t)) return { intent: 'chat.smalltalk', risk: 'READ_ONLY' };
   if (/(system status|status report|diagnostics|system health|host status|resource usage|how are you performing)/.test(t)) return { intent: 'system.telemetry', risk: 'READ_ONLY' };
   if (/(find|search|look for|what do you know about|tell me about).*(note|brain|knowledge|memory|document)/.test(t) || /^(search|find)\b/.test(t)) return { intent: 'knowledge.search', risk: 'READ_ONLY' };
@@ -235,6 +244,20 @@ export function buildPlan(text: string, opts: { contextQueries?: string[]; viaBr
       criteria: [{ id: 'c1', text: 'The reminder is persisted with a due time', check: { type: 'step_ok', ref: 'remind' } }],
       steps: [step({ key: 'remind', kind: 'reminder', agentId: 'A25', title: `Remind: ${body}`, toolId: 'reminder.create', input: { text: body, inMinutes: minutes }, dependsOn: [], executor: 'local', profileId: 'local' })],
       answerKind: 'REMINDER',
+      needsModel: false
+    };
+  }
+
+  if (intent === 'registry.inventory') {
+    return {
+      intent,
+      risk,
+      criteria: [
+        { id: 'c1', text: 'The inventory was read from the live registries', check: { type: 'step_ok', ref: 'inventory' } },
+        { id: 'c2', text: 'An artifact containing the report was persisted', check: { type: 'step_ok', ref: 'inventory' } }
+      ],
+      steps: [step({ key: 'inventory', kind: 'registry_inventory', agentId: 'A17', title: 'Read the live capability registry', dependsOn: [], executor: 'local', profileId: 'local' })],
+      answerKind: 'INVENTORY',
       needsModel: false
     };
   }

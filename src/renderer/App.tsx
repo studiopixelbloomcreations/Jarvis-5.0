@@ -10,6 +10,7 @@ import SettingsPanel from './panels/SettingsPanel';
 import MemoryPanel from './panels/MemoryPanel';
 import IncidentsPanel from './panels/IncidentsPanel';
 import EvolutionPanel from './panels/EvolutionPanel';
+import ResultOverlay from './components/ResultOverlay';
 import type { ReactorState } from './components/Reactor';
 import { api, getToken, login, post } from './lib/api';
 import { EventSocket, type ConnectionState } from './lib/ws';
@@ -26,6 +27,8 @@ interface ConfirmationReq {
 }
 
 export default function App(): JSX.Element {
+  // The artifact currently shown above the galaxy; the graph stays mounted and usable behind it.
+  const [resultArtifact, setResultArtifact] = useState<string | null>(null);
   const [authed, setAuthed] = useState<boolean>(() => Boolean(getToken()));
   // Reload the tab if a newer build takes over the port (launcher rebuild + restart).
   useBuildWatch(true);
@@ -62,7 +65,13 @@ export default function App(): JSX.Element {
   const reducedMotion = useMemo(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false, []);
 
   const pushActivity = useCallback((line: string) => {
-    setActivity((prev) => [...prev.slice(-80), `${new Date().toLocaleTimeString()} · ${line}`]);
+    /*
+     * Activity lines are one line. A task summary can legitimately be a whole markdown report, and
+     * pushing that into the ticker wrapped the entire viewport with table rows.
+     */
+    const oneLine = line.replace(/\s+/g, ' ').trim();
+    const clipped = oneLine.length > 180 ? `${oneLine.slice(0, 177)}...` : oneLine;
+    setActivity((prev) => [...prev.slice(-80), `${new Date().toLocaleTimeString()} · ${clipped}`]);
   }, []);
 
   const loadStatus = useCallback(async () => {
@@ -174,6 +183,15 @@ export default function App(): JSX.Element {
           break;
         case 'memory.updated':
           void loadOperational();
+          break;
+        case 'artifact.created':
+          /*
+           * A completed task produced something worth reading. The workshop closes so the result is shown
+           * over the graph itself - inspecting it should not mean leaving the galaxy - and the artifact is
+           * still one click away in the workshop afterwards.
+           */
+          setPanel(null);
+          setResultArtifact(event.payload.primaryId);
           break;
         default:
           break;
@@ -517,6 +535,17 @@ export default function App(): JSX.Element {
         </div>
       )}
 
+      {/* Result overlay sits above the galaxy and below the full-screen panels. */}
+      {resultArtifact && (
+        <ResultOverlay
+          artifactId={resultArtifact}
+          onClose={() => setResultArtifact(null)}
+          onOpenTask={(taskId) => {
+            setSelectedTask(taskId);
+            setPanel('workshop');
+          }}
+        />
+      )}
       {panel === 'workshop' && (
         <Workshop
           tasks={tasks}

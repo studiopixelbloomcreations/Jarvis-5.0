@@ -7,6 +7,7 @@ import type { MemoryService } from './memory.js';
 import type { IncidentService } from './incidents.js';
 import type { ModelGateway } from './models.js';
 import { buildPlan, classify, type Plan, type StepSpec } from './planner.js';
+import { persistArtifact, artifactForAnswer, inventoryMarkdown } from './artifacts.js';
 import { VerificationService, type StepRun } from './verification.js';
 import type { ToolGateway, InvokeResult } from '../tools/index.js';
 import { runSpecialist, chatReply, getAgent } from './agents.js';
@@ -58,6 +59,12 @@ export class Orchestrator {
     private readonly failures: FailureMemory
   ) {
     this.verification = new VerificationService(db, knowledge);
+  }
+
+  private inventoryProvider: (() => import('./artifacts.js').Inventory) | null = null;
+  /** Set once by createServices, which owns the skill and agent registries the orchestrator does not. */
+  setInventoryProvider(provider: () => import('./artifacts.js').Inventory): void {
+    this.inventoryProvider = provider;
   }
 
   private recovery: { enqueue: (taskId: string, stepKey: string | null, failure: ReturnType<FailureMemory['record']>) => unknown } | null = null;
@@ -208,10 +215,22 @@ export class Orchestrator {
           if (run.status === 'DONE') completed.add(run.key);
           else failed.add(run.key);
           if (run.evidenceIds.length) {
-            const out = run.output as { path?: string; noteId?: string; file?: string; title?: string } | undefined;
+            const out = run.output as { path?: string; noteId?: string; file?: string; title?: string; artifactId?: string } | undefined;
             const path = out?.path ?? out?.file;
-            if (path) artifacts.push({ id: `art_${run.key}`, kind: 'file', path, title: run.title, createdAt: new Date().toISOString() });
-            if (out?.noteId) artifacts.push({ id: `art_${run.key}`, kind: 'note', title: out.title ?? run.title, createdAt: new Date().toISOString() });
+            /*
+             * Artifacts are persisted, not just referenced: the overlay reads them back from the database,
+             * and an artifact must survive a restart before it is shown as openable.
+             */
+            if (path) {
+              artifacts.push(persistArtifact(this.db, { taskId, kind: 'file', path, title: run.title }));
+            }
+            if (out?.noteId) artifacts.push(persistArtifact(this.db, { taskId, kind: 'note', title: out.title ?? run.title }));
+            // A step that produced a richer artifact (the registry inventory) must not be duplicated by
+            // the generic answer report in finalise().
+            if (out?.artifactId) {
+              const produced = this.db.getArtifact(out.artifactId);
+              if (produced) artifacts.push(produced);
+            }
           }
         }
         // Skip dependants of failed steps.
@@ -359,6 +378,43 @@ export class Orchestrator {
     this.emit(taskId, 'RUNNING', `${getAgent(spec.agentId)?.name ?? spec.agentId}: ${spec.title}`);
 
     try {
+      if (spec.kind === 'registry_inventory') {
+        /*
+         * Read the live registries and persist the report. Nothing is sampled from a document or asked of
+         * a model: every row is the state of a running subsystem at this instant.
+         */
+        if (!this.inventoryProvider) {
+          run.status = 'FAILED';
+          run.error = 'The registry inventory is unavailable: the skill and agent registries are not wired into the orchestrator.';
+          this.db.updateStep(`${taskId}_${spec.key}`, { status: 'FAILED', error: run.error, finishedAt: new Date().toISOString() });
+          return run;
+        }
+        const inventory = this.inventoryProvider();
+        const markdown = inventoryMarkdown(inventory);
+        const artifact = persistArtifact(this.db, {
+          taskId,
+          kind: 'table',
+          title: 'Live registry inventory',
+          summary: `${inventory.rows.length} entries from capabilities, tools, skills, agents and failure memory`,
+          content: markdown,
+          rows: inventory.rows,
+          columns: inventory.columns
+        });
+        run.status = 'DONE';
+        run.output = { text: markdown, rows: inventory.rows, counts: inventory.counts, artifactId: artifact.id };
+        run.summary = `${inventory.rows.length} entries read from the live registries.`;
+        this.db.updateStep(`${taskId}_${spec.key}`, { status: 'DONE', output: run.output, finishedAt: new Date().toISOString() });
+        const ev = this.db.addEvidence({
+          id: `evd_${taskId}_${run.key}_inventory`,
+          taskId,
+          stepId: `${taskId}_${spec.key}`,
+          kind: 'db_readback',
+          title: 'Registry read-back',
+          body: { counts: inventory.counts, rows: inventory.rows.length, artifactId: artifact.id, generatedAt: inventory.generatedAt }
+        });
+        run.evidenceIds.push(ev.id);
+        return run;
+      }
       if (spec.kind === 'model_answer') {
         return await this.modelAnswer(taskId, spec, runs, blockers, modelsUsed, run);
       }
@@ -1045,6 +1101,12 @@ export class Orchestrator {
 
     const parts: string[] = [];
     switch (plan.answerKind) {
+      case 'INVENTORY': {
+        const inv = runs.find((r) => r.key === 'inventory');
+        const out = inv?.output as { text?: string } | undefined;
+        parts.push(out?.text ?? inv?.error ?? 'The registry inventory did not complete.');
+        break;
+      }
       case 'CHAT': {
         const reply = runs.find((r) => r.key === 'reply');
         const text = (reply?.output as { text?: string } | undefined)?.text;
@@ -1144,6 +1206,21 @@ export class Orchestrator {
       summary: r.summary
     }));
     const summary = this.composeSummary(plan, allRuns, status);
+
+    /*
+     * Every completed task leaves something the owner can open, copy and export. Without this the result
+     * only existed as a sentence in the workshop list, so there was nothing to display over the galaxy.
+     */
+    if (status === 'COMPLETE' && artifacts.length === 0 && summary.trim()) {
+      const artifact = artifactForAnswer(this.db, {
+        taskId,
+        title: requestText.length > 80 ? `${requestText.slice(0, 77)}...` : requestText,
+        text: summary,
+        summary: plan.answerKind
+      });
+      if (artifact) artifacts.push(artifact);
+    }
+
     const result: TaskResult = {
       taskId,
       status,
@@ -1179,7 +1256,13 @@ export class Orchestrator {
     this.db.addMessage(`conv_${taskId}`, 'user', requestText);
     this.db.addMessage(`conv_${taskId}`, 'assistant', summary, { taskId, status });
     bus.publish({ type: 'task.updated', payload: { taskId, status } });
-    bus.publish({ type: 'task.event', payload: { taskId, phase: status, message: summary, at: new Date().toISOString() } });
+    // The event stream carries a one-line status, never a whole report: the report is the artifact.
+    const headline = summary.replace(/\s+/g, ' ').trim().slice(0, 240);
+    bus.publish({ type: 'task.event', payload: { taskId, phase: status, message: headline, at: new Date().toISOString() } });
+    if (artifacts.length > 0) {
+      // The UI opens the overlay from this event; the artifact id is the thing it renders.
+      bus.publish({ type: 'artifact.created', payload: { taskId, artifactIds: artifacts.map((a) => a.id), primaryId: artifacts[0]!.id } });
+    }
     logger.info('task finalised', { taskId, status, gates: gateResults.map((g) => `${g.gate}:${g.status}`) });
     return result;
   }
