@@ -112,9 +112,6 @@ describe('Render — HUD components', () => {
         activeCategory={null}
         onCategory={() => undefined}
         reactorState="offline"
-        orbHint="Click to reconnect"
-        orbBusy={false}
-        onOrbActivate={() => undefined}
         amplitude={0}
         muted={false}
         reducedMotion
@@ -126,11 +123,44 @@ describe('Render — HUD components', () => {
         onOptions={() => undefined}
         frameStats={{ fps: 60, drawMs: 1.2 }}
         connected
+        micState="idle"
+        onOrbActivate={() => undefined}
       />
     );
     expect(screen.getByText('offline')).toBeTruthy();
     expect(screen.getByText('Monitoring')).toBeTruthy();
     expect(screen.getByText('not configured')).toBeTruthy();
+  });
+
+  it('offers click-to-activate on the orb with a real labelled action', () => {
+    let activated = false;
+    render(
+      <RightRail
+        categories={[]}
+        categoryNames={[]}
+        activeCategory={null}
+        onCategory={() => undefined}
+        reactorState="idle"
+        amplitude={0}
+        muted={false}
+        reducedMotion
+        voice={status.voice}
+        providers={status.providers}
+        lowPower={false}
+        onLowPower={() => undefined}
+        options={{ labels: true, focusMode: true, holo: false, reflex: false }}
+        onOptions={() => undefined}
+        frameStats={{ fps: 60, drawMs: 1.2 }}
+        connected
+        micState="idle"
+        onOrbActivate={() => {
+          activated = true;
+        }}
+      />
+    );
+    const orb = screen.getByRole('button', { name: /Activate the JARVIS voice session/i });
+    orb.click();
+    expect(activated).toBe(true);
   });
 
   it('renders the workshop with acceptance criteria and gate table', async () => {

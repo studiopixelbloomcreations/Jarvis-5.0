@@ -19,10 +19,20 @@ import { pathToFileURL } from 'node:url';
 const ROOT = path.resolve(__dirname, '..');
 
 type LauncherModule = { sourceFingerprint: () => { digest: string; files: number } };
-// Imported through a computed URL: the launcher is plain ESM with no type declarations, and a literal
-// specifier would make tsc demand one during the production build.
-const loadLauncher = async (): Promise<LauncherModule> =>
-  (await import(/* @vite-ignore */ pathToFileURL(path.join(ROOT, 'scripts/jarvis.mjs')).href)) as LauncherModule;
+/**
+ * Loaded in a child Node process, not through Vitest's module runner: the runner turns the file URL
+ * into a path and leaves "%20" encoded, so any checkout under a directory with a space (the owner's
+ * "Jarvis 5.0.1") could not import the launcher at all. A subprocess exercises the same file the
+ * user runs, from the same path.
+ */
+const loadLauncher = async (): Promise<LauncherModule> => {
+  const href = pathToFileURL(path.join(ROOT, 'scripts/jarvis.mjs')).href;
+  const code = `import(${JSON.stringify(href)}).then((m) => process.stdout.write(JSON.stringify(m.sourceFingerprint())))`;
+  const { execFileSync } = await import('node:child_process');
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' });
+  const parsed = JSON.parse(output) as { digest: string; files: number };
+  return { sourceFingerprint: () => parsed };
+};
 const LAUNCHER = fs.readFileSync(path.join(ROOT, 'scripts/jarvis.mjs'), 'utf8');
 const APP = fs.readFileSync(path.join(ROOT, 'src/server/app.ts'), 'utf8');
 

@@ -72,7 +72,8 @@ export const TASK_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = Object.fromEnt
   T('AWAITING_TOOL', ['RUNNING', 'RETRYING', 'VERIFYING', 'WAITING_FOR_PERMISSION', 'NEEDS_AUTHORIZATION', 'BLOCKED', 'FAILED', 'CANCELLED', 'INTERRUPTED']),
   T('RETRYING', ['RUNNING', 'AWAITING_TOOL', 'VERIFYING', 'BLOCKED', 'FAILED', 'CANCELLED']),
   // Validation is the only door to COMPLETE. That is the whole point of the state machine.
-  T('VERIFYING', ['COMPLETE', 'PARTIAL', 'BLOCKED', 'FAILED', 'CANCELLED']),
+  // A failed gate can send the task back out for a bounded repair; that is a retry, not a silent loop.
+  T('VERIFYING', ['RETRYING', 'COMPLETE', 'PARTIAL', 'BLOCKED', 'FAILED', 'CANCELLED']),
   T('WAITING_FOR_PERMISSION', ['RUNNING', 'AWAITING_TOOL', 'BLOCKED', 'FAILED', 'CANCELLED']),
   T('WAITING_FOR_CONFIGURATION', ['RUNNING', 'PLANNING', 'BLOCKED', 'FAILED', 'CANCELLED']),
   T('NEEDS_AUTHORIZATION', ['RUNNING', 'AWAITING_TOOL', 'PLANNING', 'BLOCKED', 'FAILED', 'CANCELLED']),

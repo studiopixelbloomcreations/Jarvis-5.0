@@ -227,10 +227,11 @@ export function createApp(services: Services): express.Express {
      * file is actually on disk. Claiming a download that would 404 (or that policy forbids) is exactly the
      * kind of placeholder this codebase does not ship.
      */
+    const sourcePath = artifact.sourcePath ?? null;
     let download = false;
-    if (artifact.kind === 'file' && artifact.path) {
-      const decision = services.permissions.check('fs.read', artifact.path);
-      download = decision.decision === 'ALLOW' && fs.existsSync(artifact.path);
+    if (artifact.kind === 'file' && sourcePath) {
+      const decision = services.permissions.check('fs.read', sourcePath);
+      download = decision.decision === 'ALLOW' && fs.existsSync(sourcePath);
     }
     res.json({ artifact, download });
   });
@@ -518,6 +519,43 @@ export function createApp(services: Services): express.Express {
       return;
     }
     res.json({ ok: services.orchestrator.decideConfirmation(parsed.data.confirmationId, parsed.data.approve) });
+  });
+
+  /* ------------------------------ artifacts -------------------------- */
+  api.get('/artifacts', (req, res) => {
+    const taskId = typeof req.query.taskId === 'string' ? req.query.taskId : undefined;
+    const limit = Math.min(Math.max(Number(req.query.limit ?? 50), 1), 200);
+    res.json({ artifacts: taskId ? services.artifacts.list(taskId) : services.artifacts.recent(limit) });
+  });
+
+  api.get('/artifacts/:id', (req, res) => {
+    try {
+      const artifact = services.artifacts.detail(String(req.params.id));
+      if (!artifact) {
+        res.status(404).json({ error: 'Artifact not found.' });
+        return;
+      }
+      res.json({ artifact });
+    } catch (err) {
+      res.status(409).json({ error: (err as Error).message });
+    }
+  });
+
+  api.get('/artifacts/:id/download', (req, res) => {
+    try {
+      const artifact = services.artifacts.detail(String(req.params.id));
+      if (!artifact) {
+        res.status(404).json({ error: 'Artifact not found.' });
+        return;
+      }
+      const ext = artifact.mime.startsWith('application/json') ? '.json' : artifact.mime.startsWith('text/markdown') ? '.md' : '.txt';
+      const filename = artifact.title.replace(/[^\w.-]+/g, '_').slice(0, 80) + ext;
+      res.setHeader('content-type', artifact.mime);
+      res.setHeader('content-disposition', `attachment; filename="${filename}"`);
+      res.send(artifact.content);
+    } catch (err) {
+      res.status(409).json({ error: (err as Error).message });
+    }
   });
 
   /* ------------------------------ graph ----------------------------- */

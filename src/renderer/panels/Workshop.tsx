@@ -17,6 +17,7 @@ interface Props {
   refreshKey: number;
   onClose: () => void;
   onCancel: (id: string) => void;
+  onOpenResult?: (id: string) => void;
 }
 
 interface BrainView {
@@ -24,7 +25,7 @@ interface BrainView {
   routing: Array<{ role: string; modelId: string; note: string }>;
 }
 
-export default function Workshop({ tasks, selectedId, onSelect, refreshKey, onClose, onCancel }: Props): JSX.Element {
+export default function Workshop({ tasks, selectedId, onSelect, refreshKey, onClose, onCancel, onOpenResult }: Props): JSX.Element {
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [brain, setBrain] = useState<BrainView | null>(null);
@@ -225,7 +226,14 @@ export default function Workshop({ tasks, selectedId, onSelect, refreshKey, onCl
 
               {detail.result && (
                 <div className="block">
-                  <h4>Result</h4>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <h4>Result</h4>
+                    {onOpenResult && (
+                      <button type="button" className="btn small" onClick={() => onOpenResult(detail.task.id)}>
+                        View result overlay
+                      </button>
+                    )}
+                  </div>
                   <p style={{ margin: '0 0 8px', fontSize: 12.5 }}>{detail.result.spokenSummary}</p>
                   {detail.result.blockers.length > 0 && (
                     <>
@@ -257,8 +265,15 @@ export default function Workshop({ tasks, selectedId, onSelect, refreshKey, onCl
                       <h4 style={{ marginTop: 8 }}>Artifacts</h4>
                       <ul className="plain">
                         {detail.result.artifacts.map((a, i) => (
-                          <li key={i}>
-                            {a.title} <span className="mono dim">{a.path ?? a.kind}</span>
+                          <li key={a.id ?? i}>
+                            {onOpenResult ? (
+                              <button type="button" className="link-btn" onClick={() => onOpenResult(detail.task.id)}>
+                                {a.title}
+                              </button>
+                            ) : (
+                              a.title
+                            )}{' '}
+                            <span className="mono dim">{a.kind}{a.byteSize ? ` · ${a.byteSize} B` : ''}</span>
                           </li>
                         ))}
                       </ul>

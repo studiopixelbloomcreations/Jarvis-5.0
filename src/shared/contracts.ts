@@ -107,28 +107,29 @@ export interface AgentRunSummary {
 }
 
 /**
- * A persisted result of a Workshop task, rendered in an overlay above the Knowledge Galaxy.
- *
- * `kind` is what the renderer is allowed to do with it: nothing here is executed, and HTML is never
- * rendered as markup. Everything the overlay shows came out of the database, not out of the DOM.
+ * Kinds a task artifact can have. `file` and `note` point at something the
+ * owner already has; the other kinds are durable generated documents whose
+ * content is stored in the artifacts table and served by /api/artifacts/:id.
  */
+export type ArtifactKind = 'file' | 'note' | 'memory' | 'report' | 'markdown' | 'json' | 'code' | 'table' | 'text';
+
 export interface ArtifactRef {
   id: string;
   taskId: string;
-  kind: 'report' | 'markdown' | 'table' | 'json' | 'code' | 'file' | 'note' | 'memory';
+  stepId?: string;
+  kind: ArtifactKind;
   title: string;
-  summary?: string;
-  /** Inline content for report/markdown/json/code/table. Absent for files, which live at `path`. */
-  content?: string;
-  /** For kind: 'table' — structured rows, so the overlay can render and filter them safely. */
-  rows?: Array<Record<string, string | number | boolean | null>>;
-  columns?: string[];
-  /** Language hint for kind: 'code'. */
-  language?: string;
-  /** Relative path inside the data directory, when the artifact was written to disk. */
-  path?: string;
-  bytes?: number;
+  /** MIME type of the stored content (or of the referenced file). */
+  mime: string;
+  byteSize: number;
   createdAt: string;
+  path?: string;
+}
+
+/** An artifact plus the full content needed to render it in the overlay. */
+export interface ArtifactDetail extends ArtifactRef {
+  content: string;
+  checksum: string;
 }
 
 export interface TaskResult {
@@ -287,9 +288,7 @@ export type ServerEvent =
   | { type: 'agent.created'; payload: { id: string; name: string; parentId: string | null; origin: string } }
   | { type: 'agent.status'; payload: { id: string; status: string } }
   | { type: 'skill.created'; payload: { id: string; name: string; status: string } }
-  | { type: 'recovery.updated'; payload: { id: string; taskId: string; status: string; attempts: number } }
-  /** A completed task produced an openable result; the overlay renders `primaryId`. */
-  | { type: 'artifact.created'; payload: { taskId: string; artifactIds: string[]; primaryId: string } };
+  | { type: 'recovery.updated'; payload: { id: string; taskId: string; status: string; attempts: number } };
 
 /* ------------------------------------------------------------------ */
 /* Validation schemas (untrusted boundaries)                           */

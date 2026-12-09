@@ -1,4 +1,6 @@
 import type {
+  ArtifactDetail,
+  ArtifactRef,
   CapabilityInfo,
   EvidenceRef,
   GraphSnapshot,
@@ -11,11 +13,8 @@ import type {
   VerificationGateResult,
   VoiceStatus,
   McpServerInfo,
-  AgentInfo,
-  ArtifactRef
+  AgentInfo
 } from '../../shared/contracts';
-
-export type { ArtifactRef };
 
 export interface StatusResponse {
   version: string;
@@ -58,10 +57,11 @@ export interface TaskDetail {
   result: TaskResult | null;
   /** Persisted lifecycle: every state the task actually held, in order. */
   transitions?: Array<{ from: TaskStatus | null; to: TaskStatus; reason: string | null; at: string }>;
-  artifacts?: Array<{ id: string; kind: string; title: string; createdAt: string }>;
 }
 
 export type {
+  ArtifactDetail,
+  ArtifactRef,
   CapabilityInfo,
   EvidenceRef,
   GraphSnapshot,

@@ -11,7 +11,6 @@ import { McpService } from './mcp.js';
 import { VoiceService } from './voice.js';
 import { UpdateService } from './updates.js';
 import { Orchestrator } from './orchestrator.js';
-import { buildInventory } from './artifacts.js';
 import { WorkspaceWatcher } from './watcher.js';
 import { KnowledgeIntelligence } from './intelligence.js';
 import { ToolGateway } from '../tools/index.js';
@@ -19,6 +18,8 @@ import { FailureMemory } from './failures.js';
 import { AgentRegistry } from './agentRegistry.js';
 import { SkillEngine } from './skills.js';
 import { RecoveryEngine } from './recovery.js';
+import { ArtifactService } from './artifacts.js';
+import { InventoryService } from './inventory.js';
 import type { Env } from './env.js';
 import { logger } from './logging.js';
 
@@ -43,6 +44,8 @@ export interface Services {
   agents: AgentRegistry;
   skills: SkillEngine;
   recovery: RecoveryEngine;
+  artifacts: ArtifactService;
+  inventory: InventoryService;
   watcher: WorkspaceWatcher;
   intelligence: KnowledgeIntelligence;
 }
@@ -81,7 +84,21 @@ export function createServices(env: Env): Services {
     baseDelayMs: 3000,
     tickMs: 15_000
   });
-  const orchestrator = new Orchestrator(db, env, permissions, knowledge, memory, incidents, models, tools, brain, failures);
+  const artifacts = new ArtifactService(db, env);
+  const inventory = new InventoryService({
+    tools: () => tools.list(),
+    agents: () => agents.list(),
+    skills: () => skills.list(),
+    mcp: () => mcp.list(),
+    runtime: () => ({
+      brainConfigured: brain.status().configured,
+      brainModel: brain.status().mainModel,
+      voiceState: voice.status().state,
+      voiceModel: voice.status().liveModelId
+    }),
+    grants: () => db.listGrants().length
+  });
+  const orchestrator = new Orchestrator(db, env, permissions, knowledge, memory, incidents, models, tools, brain, failures, artifacts, inventory);
   // Voice is the conversation layer; it delegates real work to the orchestrator.
   voice.attachOrchestrator(orchestrator);
   // The Live model is verified with a real handshake, never with the generic catalogue.
@@ -96,7 +113,5 @@ export function createServices(env: Env): Services {
       void intelligence.processQueue(1).catch((err) => logger.warn('queue drain failed', { error: (err as Error).message }));
     }
   });
-  // The inventory report reads all four registries, which only createServices holds.
-  orchestrator.setInventoryProvider(() => buildInventory({ tools, skills, agents, failures }));
-  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, brain, mcp, voice, updates, orchestrator, tools, watcher, intelligence, failures, agents, skills, recovery };
+  return { env, db, vault, appliedConfiguration: applied, permissions, knowledge, memory, incidents, models, brain, mcp, voice, updates, orchestrator, tools, watcher, intelligence, failures, agents, skills, recovery, artifacts, inventory };
 }

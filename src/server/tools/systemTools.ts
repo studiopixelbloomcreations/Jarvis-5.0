@@ -21,8 +21,24 @@ export const systemTelemetry: ToolDefinition<Record<string, never>> = {
   schema: z.object({}),
   scope: () => 'local',
   async run(ctx) {
+    // Load average is a Unix concept; Windows reports 0. Sample the CPU time counters
+    // directly so the number is a real measurement on every supported platform.
     const loadAvg = os.loadavg();
     const cpus = os.cpus();
+    const sampleCpu = () =>
+      os.cpus().reduce(
+        (acc, cpu) => {
+          const t = cpu.times;
+          return { idle: acc.idle + t.idle, total: acc.total + t.idle + t.user + t.nice + t.sys + t.irq };
+        },
+        { idle: 0, total: 0 }
+      );
+    const before = sampleCpu();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const after = sampleCpu();
+    const totalDelta = after.total - before.total;
+    const idleDelta = after.idle - before.idle;
+    const cpuPercent = totalDelta > 0 ? Math.min(100, +(((totalDelta - idleDelta) / totalDelta) * 100).toFixed(1)) : null;
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
     let disk: { availableGB: number | null; totalGB: number | null; detail: string } = { availableGB: null, totalGB: null, detail: 'unavailable' };
@@ -32,14 +48,16 @@ export const systemTelemetry: ToolDefinition<Record<string, never>> = {
     } catch {
       /* keep unavailable */
     }
+    const loadAverageSupported = process.platform !== 'win32';
     const snapshot = {
       platform: process.platform,
       release: os.release(),
       arch: os.arch(),
       cpuModel: cpus[0]?.model ?? 'unknown',
       cpuCount: cpus.length,
-      loadAvg1m: +loadAvg[0]!.toFixed(2),
-      cpuPercentEstimate: Math.min(100, +((loadAvg[0]! / cpus.length) * 100).toFixed(1)),
+      cpuPercent,
+      loadAverageSupported,
+      loadAvg1m: loadAverageSupported ? +loadAvg[0]!.toFixed(2) : null,
       totalMemGB: +(totalMem / 1e9).toFixed(2),
       freeMemGB: +(freeMem / 1e9).toFixed(2),
       memUsedPercent: +(((totalMem - freeMem) / totalMem) * 100).toFixed(1),
@@ -48,11 +66,12 @@ export const systemTelemetry: ToolDefinition<Record<string, never>> = {
       appVersion: ctx.env.appVersion,
       sampledAt: new Date().toISOString()
     };
+    const cpuText = cpuPercent === null ? 'CPU sampling unavailable' : `CPU ${cpuPercent}% (150 ms sample)`;
     return {
       status: 'OK',
       output: snapshot,
       evidence: [{ kind: 'system_telemetry', title: 'Telemetry sample', body: snapshot }],
-      summary: `CPU ${snapshot.cpuPercentEstimate}% (1m load ${snapshot.loadAvg1m}), memory ${snapshot.memUsedPercent}% used, ${snapshot.freeMemGB} GB free.`
+      summary: `${cpuText}, memory ${snapshot.memUsedPercent}% used, ${snapshot.freeMemGB} GB free.`
     };
   }
 };
@@ -76,6 +95,26 @@ export const processList: ToolDefinition<{ limit: number }> = {
           /* process exited */
         }
         if (entries.length >= input.limit) break;
+      }
+    } else if (process.platform === 'win32') {
+      // Windows has no ps(1); tasklist is the OS-provided equivalent. Without this branch the
+      // tool reported 0 processes on Windows, which failed the execution-proof gate of every
+      // telemetry task even though the host was healthy.
+      const list = await run('tasklist', ['/FO', 'CSV', '/NH']);
+      for (const line of list.stdout.split(/\r?\n/)) {
+        const m = /^"([^"]+)","(\d+)"/.exec(line);
+        if (m) entries.push({ pid: Number(m[2]), name: m[1]! });
+        if (entries.length >= input.limit) break;
+      }
+      if (entries.length === 0) {
+        return {
+          status: 'ERROR',
+          output: { processes: [], count: 0 },
+          error: `tasklist exited ${list.code}: ${list.stderr.trim() || 'no output'}`,
+          evidence: [{ kind: 'system_telemetry', title: 'Process list', body: { count: 0, error: list.stderr.trim() } }],
+          summary: 'Could not enumerate processes with tasklist.',
+          blocker: { code: 'PLATFORM_UNSUPPORTED', message: 'tasklist did not return any processes.', requiredAction: 'Check that tasklist.exe is available on PATH.' }
+        };
       }
     } else {
       const ps = await run('ps', ['-eo', 'pid,comm']);
@@ -127,7 +166,7 @@ export const shellExec: ToolDefinition<{ commandId: string; cwd?: string }> = {
 
 function run(cmd: string, args: string[], cwd?: string): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, timeout: 15000, shell: false });
+    const child = spawn(cmd, args, { cwd, timeout: 15000, shell: false, windowsHide: true });
     let stdout = '';
     let stderr = '';
     child.stdout?.on('data', (d) => (stdout += String(d)));

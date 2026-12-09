@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import Galaxy from './components/Galaxy';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Galaxy, { type GalaxyActivity } from './components/Galaxy';
 import LeftRail from './components/LeftRail';
 import RightRail from './components/RightRail';
 import TopControls from './components/TopControls';
@@ -10,8 +10,9 @@ import SettingsPanel from './panels/SettingsPanel';
 import MemoryPanel from './panels/MemoryPanel';
 import IncidentsPanel from './panels/IncidentsPanel';
 import EvolutionPanel from './panels/EvolutionPanel';
-import ResultOverlay from './components/ResultOverlay';
-import { clickIntent, INITIAL_ORB, ORB_HINT, orbReducer, toReactorState, type OrbMachineState } from './lib/orb';
+import TaskResultOverlay from './components/TaskResultOverlay';
+import type { ReactorState } from './components/Reactor';
+import { clickIntent, type OrbState } from './lib/orb';
 import { api, getToken, login, post } from './lib/api';
 import { EventSocket, type ConnectionState } from './lib/ws';
 import { useVoice } from './lib/useVoice';
@@ -27,8 +28,6 @@ interface ConfirmationReq {
 }
 
 export default function App(): JSX.Element {
-  // The artifact currently shown above the galaxy; the graph stays mounted and usable behind it.
-  const [resultArtifact, setResultArtifact] = useState<string | null>(null);
   const [authed, setAuthed] = useState<boolean>(() => Boolean(getToken()));
   // Reload the tab if a newer build takes over the port (launcher rebuild + restart).
   useBuildWatch(true);
@@ -60,8 +59,15 @@ export default function App(): JSX.Element {
   const [audit, setAudit] = useState<Array<{ ts: string; actor: string; action: string; capability: string | null; target: string | null; decision: string | null; detail: string | null }>>([]);
   const [backups, setBackups] = useState<Array<{ file: string; size: number; createdAt: string }>>([]);
   const [servers, setServers] = useState<McpServerInfo[]>([]);
+  const [resultTaskId, setResultTaskId] = useState<string | null>(null);
+  /** Last real knowledge-event pulse for the galaxy (node id + timestamp). */
+  const [galaxyActivity, setGalaxyActivity] = useState<GalaxyActivity[]>([]);
 
   const socketRef = useRef<EventSocket | null>(null);
+  /** Tasks submitted from this tab; only these auto-open their result overlay. */
+  const liveTasksRef = useRef<Set<string>>(new Set());
+  /** Tasks whose overlay has already been shown once. */
+  const resultShownRef = useRef<Set<string>>(new Set());
   const reducedMotion = useMemo(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false, []);
 
   const pushActivity = useCallback((line: string) => {
@@ -151,13 +157,28 @@ export default function App(): JSX.Element {
         case 'graph.updated':
           void loadGraph(query, activeCategory);
           break;
-        case 'task.updated':
+        case 'knowledge.intelligence': {
+          // A real backend knowledge operation on one note: name it honestly and pulse
+          // its node. No claim of "learning" beyond what the event says happened.
+          const { noteId, status } = event.payload as { noteId: string; status: string };
+          pushActivity(`knowledge ${status.toLowerCase()}: ${noteId.slice(0, 10)}`);
+          setGalaxyActivity([{ nodeId: noteId, status, at: performance.now() }]);
+          break;
+        }
+        case 'task.updated': {
           void loadTasks();
           setTaskRefresh((n) => n + 1);
-          if (event.payload.status === 'COMPLETE' || event.payload.status === 'BLOCKED' || event.payload.status === 'PARTIAL' || event.payload.status === 'FAILED') {
-            void loadStatus();
+          const terminal = ['COMPLETE', 'BLOCKED', 'PARTIAL', 'FAILED'].includes(event.payload.status);
+          if (terminal) void loadStatus();
+          // A result appears over the galaxy exactly once for work started here.
+          const taskId = event.payload.taskId;
+          if (terminal && liveTasksRef.current.has(taskId) && !resultShownRef.current.has(taskId)) {
+            resultShownRef.current.add(taskId);
+            setPanel(null);
+            setResultTaskId(taskId);
           }
           break;
+        }
         case 'task.event':
           pushActivity(`${event.payload.phase}: ${event.payload.message}`);
           break;
@@ -183,15 +204,6 @@ export default function App(): JSX.Element {
           break;
         case 'memory.updated':
           void loadOperational();
-          break;
-        case 'artifact.created':
-          /*
-           * A completed task produced something worth reading. The workshop closes so the result is shown
-           * over the graph itself - inspecting it should not mean leaving the galaxy - and the artifact is
-           * still one click away in the workshop afterwards.
-           */
-          setPanel(null);
-          setResultArtifact(event.payload.primaryId);
           break;
         default:
           break;
@@ -224,7 +236,9 @@ export default function App(): JSX.Element {
     async (text: string) => {
       try {
         const r = await post<{ taskId: string }>('/api/tasks', { text, source: 'text' });
+        liveTasksRef.current.add(r.taskId);
         setSelectedTask(r.taskId);
+        setResultTaskId(null);
         setPanel('workshop');
         pushActivity(`queued ${r.taskId}`);
         void loadTasks();
@@ -249,6 +263,7 @@ export default function App(): JSX.Element {
   };
 
   const onMic = async (): Promise<void> => {
+    if (voice.micState === 'requesting') return;
     if (voice.micState === 'active') {
       voice.stopMic();
       return;
@@ -266,40 +281,24 @@ export default function App(): JSX.Element {
   };
 
   /**
-   * One click, one action, decided by the orb's own state. There is no "maybe" path: if voice cannot
-   * open, the reason is surfaced and the orb holds the error state until the owner retries.
+   * Orb activation. Activation is the real flow: start the backend Live session,
+   * wait for it to actually reach listening, then open the microphone. Deactivation
+   * closes the session as well, not just the local capture.
    */
-  const onOrbActivate = async (): Promise<void> => {
-    const intent = clickIntent(orb.state);
-    if (intent === 'none') return;
-    if (intent === 'stop_voice') {
+  const onOrbActivate = (): void => {
+    /*
+     * The click's meaning is decided by the orb state machine, not by the button's mood:
+     * start when idle/ready/disconnected/error, stop while listening, interrupt while speaking.
+     */
+    const intent = clickIntent(orbState);
+    if (intent === 'none' || voice.micState === 'requesting') return;
+    if (intent === 'stop_voice' || intent === 'interrupt') {
+      if (intent === 'interrupt' && status?.voice.state === 'SPEAKING') voice.bargeIn();
       voice.stopMic();
-      orbSignal('activate');
-      pushActivity('microphone closed from the orb');
+      void post('/api/voice/stop', {}).catch(() => undefined);
       return;
     }
-    if (intent === 'interrupt') {
-      voice.bargeIn();
-      orbSignal('barge_in');
-      pushActivity('interrupted the reply from the orb');
-      return;
-    }
-    orbSignal('activate');
-    try {
-      const r = await post<{ ok: boolean; detail: string }>('/api/voice/start', {});
-      if (!r.ok) {
-        orbSignal('session_failed', r.detail);
-        setToast(r.detail);
-        return;
-      }
-      await voice.startMic();
-      orbSignal('session_opened');
-      pushActivity('voice session started from the orb');
-    } catch (e) {
-      const message = (e as Error).message;
-      orbSignal('session_failed', message);
-      setToast(message);
-    }
+    void onMic();
   };
 
   const onStop = (): void => {
@@ -367,39 +366,44 @@ export default function App(): JSX.Element {
     return nodes.filter((n) => ids.has(n.id));
   }, [graph, nodes, selectedNode]);
 
-  const runningTask = tasks.find((t) => ['RUNNING', 'PLANNING', 'AWAITING_TOOL', 'VERIFYING', 'RETRYING'].includes(t.status));
+  const runningTask = tasks.find((t) => ['RUNNING', 'PLANNING', 'VERIFYING'].includes(t.status));
+  const reactorState: ReactorState = useMemo(() => {
+    if (voice.micState === 'denied') return 'blocked';
+    if (voice.micState === 'error') return 'error';
+    if (!status) return 'disconnected';
+    // Backend voice-session states are authoritative; the orb mirrors them.
+    switch (status.voice.state) {
+      case 'CONNECTING':
+      case 'RECONNECTING':
+        return 'connecting';
+      case 'SPEAKING':
+        return 'speaking';
+      case 'LISTENING':
+        return voice.micState === 'active' ? 'listening' : 'connecting';
+      case 'DEGRADED':
+        return 'error';
+      case 'CLOSED':
+        return 'disconnected';
+      case 'UNCONFIGURED':
+        return 'offline';
+      case 'IDLE':
+        break;
+    }
+    if (voice.micState === 'active') return 'listening';
+    if (runningTask) {
+      if (runningTask.status === 'VERIFYING') return 'verifying';
+      return 'executing';
+    }
+    if (tasks[0] && ['BLOCKED', 'FAILED'].includes(tasks[0].status)) return 'blocked';
+    return 'idle';
+  }, [runningTask, status, tasks, voice.micState]);
 
-  /*
-   * The orb runs on its own state machine (lib/orb.ts). Real signals feed it; the visual language is
-   * untouched. An event the machine refuses is dropped by the reducer instead of painting a lie.
-   */
-  const [orb, dispatchOrb] = useReducer(orbReducer, INITIAL_ORB);
-  const orbSignal = useCallback((event: Parameters<typeof orbReducer>[1]['event'], detail?: string) => {
-    dispatchOrb({ event, detail });
-  }, []);
-
-  useEffect(() => {
-    orbSignal(connState === 'open' ? 'socket_up' : 'socket_down');
-  }, [connState, orbSignal]);
-
-  useEffect(() => {
-    if (voice.micState === 'active') orbSignal('mic_live');
-    if (voice.micState === 'denied' || voice.micState === 'error') orbSignal('session_failed', 'The microphone was refused or failed to open.');
-  }, [voice.micState, orbSignal]);
-
-  useEffect(() => {
-    const state = status?.voice.state;
-    if (state === 'SPEAKING') orbSignal('speech_started');
-    else if (state === 'UNCONFIGURED') orbSignal('session_failed', 'Gemini Live is not configured, so voice cannot open.');
-    else if (state === 'IDLE' || state === 'CLOSED') orbSignal('speech_ended');
-  }, [status?.voice.state, orbSignal]);
-
-  useEffect(() => {
-    orbSignal(runningTask ? 'task_started' : 'task_finished');
-  }, [Boolean(runningTask), orbSignal]);
-
-  const orbReactorState = toReactorState(orb.state, Boolean(runningTask), runningTask?.status === 'VERIFYING');
-  const reactorState = orbReactorState;
+  /** The orb's own vocabulary, derived from the same authoritative signals the reactor uses. */
+  const orbState: OrbState =
+    reactorState === 'offline' ? 'disconnected'
+    : reactorState === 'blocked' ? 'error'
+    : reactorState === 'executing' || reactorState === 'verifying' ? 'thinking'
+    : reactorState;
 
   const statusLine = useMemo(() => {
     const bits: string[] = [];
@@ -484,6 +488,7 @@ export default function App(): JSX.Element {
             lowPower={lowPower}
             reducedMotion={reducedMotion}
             forces={forces}
+            activity={galaxyActivity}
             onFrameStats={setFrameStats}
           />
         ) : (
@@ -528,9 +533,6 @@ export default function App(): JSX.Element {
         activeCategory={activeCategory}
         onCategory={setActiveCategory}
         reactorState={reactorState}
-        orbHint={ORB_HINT[orb.state]}
-        orbBusy={orb.state === 'connecting'}
-        onOrbActivate={() => void onOrbActivate()}
         amplitude={voice.amplitude}
         muted={status?.voice.micMuted ?? false}
         reducedMotion={reducedMotion}
@@ -542,6 +544,8 @@ export default function App(): JSX.Element {
         onOptions={setOptions}
         frameStats={frameStats}
         connected={connState === 'open'}
+        micState={voice.micState}
+        onOrbActivate={onOrbActivate}
       />
 
       <CommandDock
@@ -595,17 +599,19 @@ export default function App(): JSX.Element {
         </div>
       )}
 
-      {/* Result overlay sits above the galaxy and below the full-screen panels. */}
-      {resultArtifact && (
-        <ResultOverlay
-          artifactId={resultArtifact}
-          onClose={() => setResultArtifact(null)}
-          onOpenTask={(taskId) => {
-            setSelectedTask(taskId);
+      {resultTaskId && (
+        <TaskResultOverlay
+          taskId={resultTaskId}
+          onClose={() => setResultTaskId(null)}
+          onOpenWorkshop={(id) => {
+            setResultTaskId(null);
+            setSelectedTask(id);
             setPanel('workshop');
+            setTaskRefresh((n) => n + 1);
           }}
         />
       )}
+
       {panel === 'workshop' && (
         <Workshop
           tasks={tasks}
@@ -614,6 +620,10 @@ export default function App(): JSX.Element {
           refreshKey={taskRefresh}
           onClose={() => setPanel(null)}
           onCancel={(id) => void cancelTask(id)}
+          onOpenResult={(id) => {
+            setResultTaskId(id);
+            setPanel(null);
+          }}
         />
       )}
       {panel === 'apps' && <AppsPanel servers={servers} onRefresh={() => void loadApps()} onClose={() => setPanel(null)} />}

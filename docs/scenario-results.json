@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-09T16:57:54.517Z",
+  "at": "2026-12-09T17:36:04.370Z",
   "base": "http://localhost:4173/api",
   "pass": 30,
   "fail": 0,
@@ -9,13 +9,13 @@
       "id": "S01",
       "label": "failure memory is queryable",
       "pass": true,
-      "detail": "42 record(s), stats={\"total\":42,\"unresolved\":35,\"recurring\":16,\"byCategory\":[{\"category\":\"SKILL_FAILURE\",\"count\":16},{\"category\":\"AGENT_FAILURE\",\"count\":8},{\"category\":\"PERMISSION\",\"count\":7},{\"category\":\"VERIFICATION\",\"count\":3},{\"category\":\"TOOL_ERROR\",\"count\":3},{\"category\":\"MODEL_ERROR\",\"count\":3},{\"category\":\"UNKNOWN\",\"count\":2}]}"
+      "detail": "52 record(s), stats={\"total\":52,\"unresolved\":43,\"recurring\":23,\"byCategory\":[{\"category\":\"SKILL_FAILURE\",\"count\":18},{\"category\":\"PERMISSION\",\"count\":8},{\"category\":\"AGENT_FAILURE\",\"count\":8},{\"category\":\"UNKNOWN\",\"count\":7},{\"category\":\"VERIFICATION\",\"count\":4},{\"category\":\"MODEL_ERROR\",\"count\":4},{\"category\":\"TOOL_ERROR\",\"count\":3}]}"
     },
     {
       "id": "S02",
       "label": "failures carry a root cause or explain its absence",
       "pass": true,
-      "detail": "23 annotated"
+      "detail": "31 annotated"
     },
     {
       "id": "S03",
@@ -27,7 +27,7 @@
       "id": "S04",
       "label": "recurrence is detected rather than duplicated blindly",
       "pass": true,
-      "detail": "16 recurring, 35 unresolved"
+      "detail": "23 recurring, 43 unresolved"
     },
     {
       "id": "S05",
@@ -45,13 +45,13 @@
       "id": "S07",
       "label": "an owner can create an agent",
       "pass": true,
-      "detail": "agent_e44fd823-e"
+      "detail": "agent_3e949d79-1"
     },
     {
       "id": "S08",
       "label": "a parent agent can spawn a subagent",
       "pass": true,
-      "detail": "agent_844cd76e-7"
+      "detail": "agent_0f75ca42-4"
     },
     {
       "id": "S09",
@@ -69,7 +69,7 @@
       "id": "S11",
       "label": "duplicate names under the same parent are rejected",
       "pass": true,
-      "detail": "An agent named \"Coordinator 1796835467130\" already exists under that parent."
+      "detail": "An agent named \"Coordinator 1796837753741\" already exists under that parent."
     },
     {
       "id": "S12",
@@ -105,7 +105,7 @@
       "id": "S17",
       "label": "agent statistics count real tool calls",
       "pass": true,
-      "detail": "{\"runs\":1,\"completed\":1,\"failed\":0,\"toolCalls\":2,\"lastRunAt\":\"2026-12-09T16:57:47.155Z\",\"lastError\":null}"
+      "detail": "{\"runs\":1,\"completed\":1,\"failed\":0,\"toolCalls\":2,\"lastRunAt\":\"2026-12-09T17:35:53.788Z\",\"lastError\":null}"
     },
     {
       "id": "S18",
@@ -117,7 +117,7 @@
       "id": "S19",
       "label": "a skill is built through the lifecycle",
       "pass": true,
-      "detail": "status=VERIFIED id=skl_cf5646f6-8"
+      "detail": "status=VERIFIED id=skl_a0e6b470-7"
     },
     {
       "id": "S20",
@@ -129,7 +129,7 @@
       "id": "S21",
       "label": "an unpublished skill refuses to run",
       "pass": true,
-      "detail": "Skill \"Write marker 1796835474478\" is VERIFIED; only a PUBLISHED skill may run."
+      "detail": "Skill \"Write marker 1796837764316\" is VERIFIED; only a PUBLISHED skill may run."
     },
     {
       "id": "S22",
@@ -165,7 +165,7 @@
       "id": "S27",
       "label": "recovery records are durable and queryable",
       "pass": true,
-      "detail": "12 record(s), stats={\"total\":12,\"pending\":0,\"recovered\":4,\"escalated\":8,\"failed\":0}"
+      "detail": "18 record(s), stats={\"total\":18,\"pending\":0,\"recovered\":5,\"escalated\":13,\"failed\":0}"
     },
     {
       "id": "S28",
@@ -177,13 +177,13 @@
       "id": "S29",
       "label": "every recovery reports an honest terminal state",
       "pass": true,
-      "detail": "12 in flight/terminal"
+      "detail": "18 in flight/terminal"
     },
     {
       "id": "S30",
       "label": "transparency endpoint aggregates everything",
       "pass": true,
-      "detail": "{\"f\":45,\"a\":20,\"s\":27,\"r\":12}"
+      "detail": "{\"f\":55,\"a\":20,\"s\":30,\"r\":18}"
     }
   ]
 }

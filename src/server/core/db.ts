@@ -5,6 +5,8 @@ import path from 'node:path';
 import type { Env } from './env.js';
 import type {
   AgentRunSummary,
+  ArtifactKind,
+  ArtifactRef,
   EvidenceRef,
   GateName,
   GateStatus,
@@ -14,7 +16,7 @@ import type {
   StepStatus,
   TaskResult,
   TaskStatus,
-  VerificationGateResult, ArtifactRef } from '../../shared/contracts.js';
+  VerificationGateResult } from '../../shared/contracts.js';
 
 export interface TaskRow {
   id: string;
@@ -120,6 +122,20 @@ export interface NoteRow {
   createdAt: string;
   updatedAt: string;
   indexedAt: string;
+}
+
+export interface ArtifactRow {
+  id: string;
+  taskId: string;
+  stepId: string | null;
+  kind: ArtifactKind;
+  title: string;
+  mime: string;
+  content: string;
+  byteSize: number;
+  checksum: string;
+  sourcePath: string | null;
+  createdAt: string;
 }
 
 export interface MemoryRow {
@@ -388,26 +404,6 @@ CREATE TABLE IF NOT EXISTS watch_state (
     `
   },
   {
-    id: '005_artifacts',
-    sql: `
-CREATE TABLE IF NOT EXISTS artifacts (
-  id TEXT PRIMARY KEY,
-  task_id TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  title TEXT NOT NULL,
-  summary TEXT,
-  content TEXT,
-  rows_json TEXT,
-  columns_json TEXT,
-  language TEXT,
-  path TEXT,
-  bytes INTEGER,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id, created_at);
-`
-  },
-  {
     id: '004_self_evolution',
     sql: `
 CREATE TABLE IF NOT EXISTS failures (
@@ -506,6 +502,26 @@ CREATE TABLE IF NOT EXISTS evolutions (
   created_at TEXT NOT NULL
 );
 `
+  },
+  {
+    id: '005_artifacts',
+    sql: `
+CREATE TABLE IF NOT EXISTS artifacts (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  step_id TEXT,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  content TEXT NOT NULL,
+  byte_size INTEGER NOT NULL,
+  checksum TEXT NOT NULL,
+  source_path TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_artifacts_created ON artifacts(created_at DESC);
+`
   }
 ];
 
@@ -595,6 +611,11 @@ const mapNote = (r: any): NoteRow => ({
   updatedAt: r.updated_at, indexedAt: r.indexed_at
 });
 
+const mapArtifact = (r: any): ArtifactRow => ({
+  id: r.id, taskId: r.task_id, stepId: r.step_id ?? null, kind: r.kind, title: r.title, mime: r.mime,
+  content: r.content, byteSize: r.byte_size, checksum: r.checksum, sourcePath: r.source_path ?? null, createdAt: r.created_at
+});
+
 const mapMemory = (r: any): MemoryRow => ({
   id: r.id, class: r.class, key: r.key, value: r.value, confidence: r.confidence, provenance: r.provenance,
   status: r.status, sensitivity: r.sensitivity, createdAt: r.created_at, updatedAt: r.updated_at
@@ -631,6 +652,32 @@ export class Db {
       });
       run();
     }
+    this.reconcileSchema();
+  }
+
+  /**
+   * Column-level reconciliation for tables that two development branches created independently.
+   * SQLite has no "ADD COLUMN IF NOT EXISTS", so the current shape is read first and only the
+   * genuinely missing columns are added. Rows are preserved; nothing is dropped.
+   */
+  private reconcileSchema(): void {
+    const addMissing = (table: string, columns: Record<string, string>): void => {
+      const rows = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (rows.length === 0) return;
+      const have = new Set(rows.map((r) => r.name));
+      for (const [name, type] of Object.entries(columns)) {
+        if (have.has(name)) continue;
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+      }
+    };
+    addMissing('artifacts', {
+      step_id: 'TEXT',
+      mime: "TEXT DEFAULT 'text/markdown'",
+      checksum: 'TEXT',
+      byte_size: 'INTEGER',
+      source_path: 'TEXT'
+    });
+    addMissing('task_steps', { });
   }
 
   private seed(): void {
@@ -680,6 +727,38 @@ export class Db {
 
   listTasks(limit = 50): TaskRow[] {
     return (this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?').all(limit) as unknown[]).map(mapTask);
+  }
+
+  /* ---------------------------- artifacts ---------------------------- */
+  addArtifact(a: { id: string; taskId: string; stepId?: string | null; kind: ArtifactKind; title: string; mime: string; content: string; sourcePath?: string | null }): ArtifactRef {
+    const createdAt = new Date().toISOString();
+    const byteSize = Buffer.byteLength(a.content, 'utf8');
+    const checksum = crypto.createHash('sha256').update(a.content).digest('hex');
+    this.db
+      .prepare('INSERT OR REPLACE INTO artifacts (id, task_id, step_id, kind, title, mime, content, byte_size, checksum, source_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(a.id, a.taskId, a.stepId ?? null, a.kind, a.title, a.mime, a.content, byteSize, checksum, a.sourcePath ?? null, createdAt);
+    return { id: a.id, taskId: a.taskId, stepId: a.stepId ?? undefined, kind: a.kind, title: a.title, mime: a.mime, byteSize, createdAt, path: a.sourcePath ?? undefined };
+  }
+
+  listArtifacts(taskId: string): ArtifactRef[] {
+    const rows = this.db.prepare('SELECT * FROM artifacts WHERE task_id = ? ORDER BY created_at').all(taskId) as unknown[];
+    return rows.map(mapArtifact).map((r) => ({
+      id: r.id, taskId: r.taskId, stepId: r.stepId ?? undefined, kind: r.kind, title: r.title, mime: r.mime,
+      byteSize: r.byteSize, createdAt: r.createdAt, path: r.sourcePath ?? undefined
+    }));
+  }
+
+  getArtifact(id: string): ArtifactRow | undefined {
+    const row = this.db.prepare('SELECT * FROM artifacts WHERE id = ?').get(id);
+    return row ? mapArtifact(row) : undefined;
+  }
+
+  listRecentArtifacts(limit = 20): ArtifactRef[] {
+    const rows = this.db.prepare('SELECT * FROM artifacts ORDER BY created_at DESC LIMIT ?').all(limit) as unknown[];
+    return rows.map(mapArtifact).map((r) => ({
+      id: r.id, taskId: r.taskId, stepId: r.stepId ?? undefined, kind: r.kind, title: r.title, mime: r.mime,
+      byteSize: r.byteSize, createdAt: r.createdAt, path: r.sourcePath ?? undefined
+    }));
   }
 
   cancelRequested(id: string): boolean {
@@ -734,78 +813,6 @@ export class Db {
       .prepare('INSERT INTO evidence (id, task_id, step_id, kind, title, body_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(e.id, e.taskId, e.stepId ?? null, e.kind, e.title, JSON.stringify(e.body), createdAt);
     return { id: e.id, taskId: e.taskId, stepId: e.stepId, kind: e.kind, title: e.title, body: e.body, createdAt };
-  }
-
-  addArtifact(a: {
-    id: string;
-    taskId: string;
-    kind: ArtifactRef['kind'];
-    title: string;
-    summary?: string;
-    content?: string;
-    rows?: Array<Record<string, string | number | boolean | null>>;
-    columns?: string[];
-    language?: string;
-    path?: string;
-    bytes?: number;
-  }): ArtifactRef {
-    const createdAt = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO artifacts (id, task_id, kind, title, summary, content, rows_json, columns_json, language, path, bytes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        a.id,
-        a.taskId,
-        a.kind,
-        a.title,
-        a.summary ?? null,
-        a.content ?? null,
-        a.rows ? JSON.stringify(a.rows) : null,
-        a.columns ? JSON.stringify(a.columns) : null,
-        a.language ?? null,
-        a.path ?? null,
-        a.bytes ?? (a.content ? Buffer.byteLength(a.content, 'utf8') : null),
-        createdAt
-      );
-    return { ...a, bytes: a.bytes ?? (a.content ? Buffer.byteLength(a.content, 'utf8') : undefined), createdAt };
-  }
-
-  private artifactFromRow(r: {
-    id: string; task_id: string; kind: string; title: string; summary: string | null; content: string | null;
-    rows_json: string | null; columns_json: string | null; language: string | null; path: string | null;
-    bytes: number | null; created_at: string;
-  }): ArtifactRef {
-    return {
-      id: r.id,
-      taskId: r.task_id,
-      kind: r.kind as ArtifactRef['kind'],
-      title: r.title,
-      summary: r.summary ?? undefined,
-      content: r.content ?? undefined,
-      rows: r.rows_json ? (JSON.parse(r.rows_json) as ArtifactRef['rows']) : undefined,
-      columns: r.columns_json ? (JSON.parse(r.columns_json) as string[]) : undefined,
-      language: r.language ?? undefined,
-      path: r.path ?? undefined,
-      bytes: r.bytes ?? undefined,
-      createdAt: r.created_at
-    };
-  }
-
-  getArtifact(id: string): ArtifactRef | null {
-    const row = this.db.prepare('SELECT * FROM artifacts WHERE id = ?').get(id);
-    return row ? this.artifactFromRow(row as never) : null;
-  }
-
-  listArtifacts(taskId: string): ArtifactRef[] {
-    const rows = this.db.prepare('SELECT * FROM artifacts WHERE task_id = ? ORDER BY created_at').all(taskId);
-    return rows.map((r) => this.artifactFromRow(r as never));
-  }
-
-  listRecentArtifacts(limit = 50): ArtifactRef[] {
-    const rows = this.db.prepare('SELECT * FROM artifacts ORDER BY created_at DESC LIMIT ?').all(limit);
-    return rows.map((r) => this.artifactFromRow(r as never));
   }
 
   recordTaskTransition(t: { taskId: string; from: TaskStatus | null; to: TaskStatus; reason?: string; at?: string }): void {

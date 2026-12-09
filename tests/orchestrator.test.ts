@@ -57,10 +57,19 @@ describe('ORC — task execution and four gates', () => {
     const { taskId } = ctx.services.orchestrator.submit({ text: 'system status', source: 'text' });
     const result = await waitForTask(ctx, taskId);
     expect(result!.status).toBe('COMPLETE');
-    const telemetry = result!.evidence.find((e) => e.kind === 'system_telemetry');
-    const body = telemetry?.body as { totalMemGB?: number; sampledAt?: string } | undefined;
-    expect(body?.totalMemGB).toBeGreaterThan(0);
-    expect(body?.sampledAt).toBeTruthy();
+    /*
+     * Two real samples are recorded (host snapshot and process list) and their order is not part of
+     * the contract, so both are required by content rather than by position.
+     */
+    const bodies = result!.evidence.filter((e) => e.kind === 'system_telemetry').map((e) => e.body as Record<string, unknown>);
+    const sample = bodies.find((b) => typeof b.totalMemGB === 'number') as { totalMemGB: number; sampledAt: string } | undefined;
+    expect(sample, 'a real host telemetry sample must be recorded').toBeTruthy();
+    expect(sample!.totalMemGB).toBeGreaterThan(0);
+    expect(sample!.sampledAt).toBeTruthy();
+    // The process list is evidence too: a placeholder (count 0 / error only) would be a fabrication.
+    const procs = bodies.find((b) => typeof b.count === 'number') as { count: number } | undefined;
+    expect(procs, 'a real process list must be recorded').toBeTruthy();
+    expect(procs!.count).toBeGreaterThan(0);
   });
 
   it('blocks research honestly when no search provider is configured', async () => {
