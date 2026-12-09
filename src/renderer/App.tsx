@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Galaxy from './components/Galaxy';
+import Galaxy, { type GalaxyActivity } from './components/Galaxy';
 import LeftRail from './components/LeftRail';
 import RightRail from './components/RightRail';
 import TopControls from './components/TopControls';
@@ -59,6 +59,8 @@ export default function App(): JSX.Element {
   const [backups, setBackups] = useState<Array<{ file: string; size: number; createdAt: string }>>([]);
   const [servers, setServers] = useState<McpServerInfo[]>([]);
   const [resultTaskId, setResultTaskId] = useState<string | null>(null);
+  /** Last real knowledge-event pulse for the galaxy (node id + timestamp). */
+  const [galaxyActivity, setGalaxyActivity] = useState<GalaxyActivity[]>([]);
 
   const socketRef = useRef<EventSocket | null>(null);
   /** Tasks submitted from this tab; only these auto-open their result overlay. */
@@ -148,6 +150,14 @@ export default function App(): JSX.Element {
         case 'graph.updated':
           void loadGraph(query, activeCategory);
           break;
+        case 'knowledge.intelligence': {
+          // A real backend knowledge operation on one note: name it honestly and pulse
+          // its node. No claim of "learning" beyond what the event says happened.
+          const { noteId, status } = event.payload as { noteId: string; status: string };
+          pushActivity(`knowledge ${status.toLowerCase()}: ${noteId.slice(0, 10)}`);
+          setGalaxyActivity([{ nodeId: noteId, status, at: performance.now() }]);
+          break;
+        }
         case 'task.updated': {
           void loadTasks();
           setTaskRefresh((n) => n + 1);
@@ -458,6 +468,7 @@ export default function App(): JSX.Element {
             lowPower={lowPower}
             reducedMotion={reducedMotion}
             forces={forces}
+            activity={galaxyActivity}
             onFrameStats={setFrameStats}
           />
         ) : (

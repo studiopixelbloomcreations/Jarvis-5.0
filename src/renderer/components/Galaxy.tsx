@@ -15,6 +15,8 @@ export interface GalaxyProps {
   lowPower: boolean;
   reducedMotion: boolean;
   forces: { repel: number; linkLength: number };
+  /** Recent knowledge events; while one is alive its node breathes brighter. */
+  activity?: GalaxyActivity[];
   onFrameStats?: (stats: { fps: number; drawMs: number; nodes: number; edges: number }) => void;
 }
 
@@ -23,6 +25,13 @@ interface NodeLayout {
   position: THREE.Vector3;
   color: THREE.Color;
   radius: number;
+}
+
+/** One real backend knowledge event, mirrored as a bounded transient pulse. */
+export interface GalaxyActivity {
+  nodeId: string;
+  status: string;
+  at: number;
 }
 
 function seededRandom(seed: number): () => number {
@@ -41,6 +50,24 @@ function hashString(s: string): number {
     h = Math.imul(h, 16777619);
   }
   return Math.abs(h);
+}
+
+/**
+ * Selection/halo colour for one node. Shared by the highlight pass and by the
+ * activity-pulse restore, so both always agree on what a resting node looks like.
+ */
+function baseNodeColor(
+  entry: NodeLayout,
+  selected: Set<string>,
+  neighbours: Set<string>,
+  focusMode: boolean,
+  out: THREE.Color
+): THREE.Color {
+  if (selected.size === 0) return out.copy(entry.color);
+  if (selected.has(entry.node.id)) return out.set(0xbdf6ff);
+  if (neighbours.has(entry.node.id)) return out.copy(entry.color).lerp(new THREE.Color(0xbdf6ff), 0.35);
+  if (focusMode) return out.copy(new THREE.Color(0x1b3440)).multiplyScalar(0.5);
+  return out.copy(entry.color).multiplyScalar(0.32);
 }
 
 /** Deterministic clustered layout — no array index is ever used as identity. */
@@ -161,6 +188,21 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
   const cameraState = useRef({ yaw: 0.35, pitch: 0.22, distance: 330, target: new THREE.Vector3(), autoRotate: true });
   const animRef = useRef<{ from: THREE.Vector3; to: THREE.Vector3; fromDist: number; toDist: number; t0: number } | null>(null);
   const highlightRef = useRef<{ selected: Set<string>; neighbours: Set<string> }>({ selected: new Set(), neighbours: new Set() });
+  /** nodeId -> pulse start (ms). Real events only; each pulse expires on its own. */
+  const activityRef = useRef<Map<string, number>>(new Map());
+  const optionsRef = useRef(props.options);
+  optionsRef.current = props.options;
+
+  useEffect(() => {
+    const activity = props.activity;
+    if (!activity || activity.length === 0) return;
+    for (const a of activity) activityRef.current.set(a.nodeId, a.at);
+    // Keep the transient map bounded; a pulse older than its lifetime is dead weight.
+    const now = performance.now();
+    for (const [id, at] of activityRef.current) {
+      if (now - at > 2400) activityRef.current.delete(id);
+    }
+  }, [props.activity]);
 
   const categories = useMemo(() => props.categories.map((c) => c.name), [props.categories]);
   const layout = useMemo(() => layoutNodes(props.nodes, props.edges, categories, props.forces), [props.nodes, props.edges, categories, props.forces]);
@@ -313,6 +355,18 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
       labels.push(sprite);
     }
 
+    // Per-node motion state: base positions and a deterministic phase derived from
+    // the node id, so the breathing motion is reproducible and stays node-stable.
+    const basePositions = new Float32Array(layout.length * 3);
+    const phases = new Float32Array(layout.length);
+    layout.forEach((entry, i) => {
+      basePositions[i * 3] = entry.position.x;
+      basePositions[i * 3 + 1] = entry.position.y;
+      basePositions[i * 3 + 2] = entry.position.z;
+      phases[i] = (hashString(entry.node.id) % 1000) / 1000 * Math.PI * 2;
+    });
+    const breathe = !props.lowPower && !props.reducedMotion && layout.length <= 2000;
+
     stateRef.current = { renderer, scene, camera, mesh, edgeGeometry, pathLine, labels, layout, indexOf, glowLayer, disposed: false };
 
     const raycaster = new THREE.Raycaster();
@@ -406,6 +460,57 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
       } else {
         mesh.scale.setScalar(1);
       }
+
+      // Living nodes: a small deterministic float + scale breath. Positions stay
+      // within ±1.5 units so labels and edges remain attached. Cheap: one matrix
+      // write per node per frame, skipped entirely in reduced-motion/low-power.
+      if (breathe) {
+        const t = performance.now() * 0.001;
+        const active = optionsRef.current.reflex ? 1 : 0.55;
+        for (let i = 0; i < layout.length; i += 1) {
+          const ph = phases[i]!;
+          const w = Math.sin(t * 0.55 + ph);
+          dummy.position.set(
+            basePositions[i * 3]! + Math.sin(t * 0.37 + ph * 1.7) * 1.1 * active,
+            basePositions[i * 3 + 1]! + w * 1.5 * active,
+            basePositions[i * 3 + 2]! + Math.cos(t * 0.42 + ph) * 1.1 * active
+          );
+          dummy.scale.setScalar(layout[i]!.radius * (1 + w * 0.035 * active));
+          dummy.updateMatrix();
+          mesh.setMatrixAt(i, dummy.matrix);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+      }
+
+      // Real activity pulses: brighten a node for ~1.6s after a genuine backend
+      // knowledge event, then restore its resting colour. Runs in every power mode:
+      // the colour write is per-pulsed node only.
+      if (activityRef.current.size > 0) {
+        const now = performance.now();
+        const bright = new THREE.Color(0xdafcff);
+        const base = new THREE.Color();
+        const highlight = new THREE.Color(0xbdf6ff);
+        let colorDirty = false;
+        for (const [nodeId, at] of activityRef.current) {
+          const i = indexOf.get(nodeId);
+          if (i === undefined) continue;
+          const age = now - at;
+          if (age > 1600) {
+            activityRef.current.delete(nodeId);
+            const entry = layout[i]!;
+            mesh.setColorAt(i, baseNodeColor(entry, highlightRef.current.selected, highlightRef.current.neighbours, optionsRef.current.focusMode, base));
+            colorDirty = true;
+            continue;
+          }
+          const k = age < 250 ? age / 250 : Math.max(0, 1 - (age - 250) / 1350);
+          base.copy(layout[i]!.color);
+          const sel = highlightRef.current;
+          if (sel.selected.has(nodeId)) base.copy(highlight);
+          mesh.setColorAt(i, base.lerp(bright, k));
+          colorDirty = true;
+        }
+        if (colorDirty && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      }
       renderer.render(scene, camera);
       drawAccum += performance.now() - started;
 
@@ -476,19 +581,8 @@ export default function Galaxy(props: GalaxyProps): JSX.Element {
     }
     highlightRef.current = { selected, neighbours };
     const base = new THREE.Color();
-    const highlight = new THREE.Color(0xbdf6ff);
-    const dim = new THREE.Color(0x1b3440);
     state.layout.forEach((entry, i) => {
-      const isSelected = selected.has(entry.node.id);
-      const isNeighbour = neighbours.has(entry.node.id);
-      if (selected.size > 0) {
-        if (isSelected) base.copy(highlight);
-        else if (isNeighbour) base.copy(entry.color).lerp(highlight, 0.35);
-        else base.copy(props.options.focusMode ? dim : entry.color).multiplyScalar(props.options.focusMode ? 0.5 : 0.32);
-      } else {
-        base.copy(entry.color);
-      }
-      state.mesh.setColorAt(i, base);
+      state.mesh.setColorAt(i, baseNodeColor(entry, selected, neighbours, props.options.focusMode, base));
     });
     if (state.mesh.instanceColor) state.mesh.instanceColor.needsUpdate = true;
 
