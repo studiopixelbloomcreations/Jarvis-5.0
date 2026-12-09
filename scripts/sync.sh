@@ -9,7 +9,8 @@
 # Authentication (first match wins):
 #   1. GITHUB_TOKEN in the environment  -> HTTPS push, token never written to disk
 #   2. ~/.ssh/jarvis_deploy (deploy key) -> SSH push
-#   3. existing credential helper        -> whatever git already has
+#   3. system Git Credential Manager     -> stored credential, no prompt (Windows)
+#   4. existing credential helper        -> whatever git already has
 #
 # Exit codes: 0 synced or already current · 2 nothing committed but push blocked
 #             · 3 no authentication available · 4 push rejected
@@ -40,7 +41,15 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
 elif [ -f "$KEY" ]; then
   PUSH_URL="git@github.com:${REPO_SLUG}.git"
   export GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
+elif [ -n "${GCM:-}" ]; then
+  : # already resolved below
 else
+  # Windows: the bundled git's default helper (helper-selector) is not a real command, so any
+  # credential prompt becomes a silent hang. Prefer the installed Git Credential Manager,
+  # which holds the stored github.com credential; never an interactive prompt.
+  for candidate in "/c/Program Files/Git/ucrt64/bin/git-credential-manager.exe" "/c/Program Files/Git/mingw64/bin/git-credential-manager.exe"; do
+    if [ -x "$candidate" ]; then GCM="$candidate"; break; fi
+  done
   PUSH_URL="${REPO_URL_DEFAULT}"
 fi
 if git remote get-url origin >/dev/null 2>&1; then
@@ -68,6 +77,15 @@ if [ -n "$REMOTE_SHA" ] && [ "$REMOTE_SHA" = "$HEAD_SHA" ]; then
 fi
 
 say "pushing ${HEAD_SHA:0:7} to ${BRANCH} ..."
+if [ -n "${GCM:-}" ] && [ "$PUSH_URL" = "$REPO_URL_DEFAULT" ]; then
+  # Ask the credential manager for the stored github.com credential and push with it
+  # directly: the token stays in memory, never on disk and never in .git/config.
+  TOKEN="$(printf 'protocol=https\nhost=github.com\n' | "$GCM" get 2>/dev/null | grep '^password=' | cut -d= -f2-)"
+  if [ -n "$TOKEN" ]; then
+    PUSH_URL="https://x-access-token:${TOKEN}@github.com/${REPO_SLUG}.git"
+  fi
+  unset TOKEN
+fi
 if OUT="$(GIT_TERMINAL_PROMPT=0 git push "$PUSH_URL" "HEAD:refs/heads/${BRANCH}" 2>&1)"; then
   say "pushed to https://github.com/${REPO_SLUG}/tree/${BRANCH}"
   exit 0
