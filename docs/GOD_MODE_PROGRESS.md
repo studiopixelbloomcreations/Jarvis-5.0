@@ -70,10 +70,36 @@ his Windows machine's fps until it is measured there.
 
 Screenshot: `docs/screenshots/overlay/galaxy-districts.png` (and `galaxy-before.png` for comparison).
 
+## Galaxy phase 2 — done
+
+- **District halos**: one additive point per category at its centroid, sized by the square root of its
+  population, coloured with the district's own hue and drawn with a wide custom falloff. This is what
+  turned the graph from "coloured dots" into "places"; 10 points, one draw call.
+- **Hover readout**: a DOM tooltip (`.galaxy-tip`, graph-scoped) names the node, its category and its
+  link count, and highlights the node under the cursor. Captions stay rationed to the strongest hubs;
+  hovering is how the other hundred nodes become readable.
+- **Relayout tween**: positions are remembered per node id and eased over 620 ms, so dragging a force
+  slider rearranges the graph instead of teleporting it. Labels, edges and the glow cloud ride along.
+- **Camera stability**: the camera re-fits only when the node set changes, so force changes no longer
+  yank the view.
+- **Measured, not asserted**: `tests/galaxy-layout.test.ts` (5 tests) covers determinism, district
+  cohesion and separation, finite geometry, hub placement, and build time at **400 nodes = 5.9 ms,
+  800 nodes = 6.8 ms**.
+
+### Also fixed in this pass
+
+- The browser node-selection check was passing by luck: it clicked a coarse grid and needed a node
+  under the cursor (~1% per click at district scale). It now uses the hover readout as a locator —
+  move until the tooltip proves a node is under the pointer, then click exactly there. Two checks now
+  cover it: *hovering a node names it* and *clicking a rendered node selects it*. e2e-browser went
+  21 → 22 checks.
+- The build was silently failing on type errors in the new test file, so a browser run exercised a
+  stale bundle. Types corrected; `npm run build` is green before every browser run from here on.
+
 ## Open items, in the order I intend to take them
 
-1. Galaxy phase 2: district nebula halos, hover label, search-hit highlighting, tween on relayout,
-   graph legend driven by live category counts, performance probe at 400 / 800 synthetic nodes.
+1. ~~Galaxy phase 2~~ — done (above). Remaining galaxy work: search-hit highlighting, a legend driven
+   by live counts, and a GPU-backed frame-rate measurement on the target machine.
 2. ~~Independent verification runner~~ — done (`npm run verify:independent`, 14 live checks). Extend it
    with browser-level assertions (overlay, orb, galaxy interaction) so the visual layer is verified by
    the same loop as the backend.

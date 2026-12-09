@@ -130,26 +130,41 @@ if (box) {
   await page.waitForTimeout(600);
 }
 let selectedTitle = null;
+let hoveredAt = null;
 if (box) {
-  for (let gy = 1; gy <= 9 && !selectedTitle; gy++) {
-    for (let gx = 1; gx <= 11 && !selectedTitle; gx++) {
-      await page.mouse.click(box.x + (box.width * gx) / 12, box.y + (box.height * gy) / 10);
-      /*
-       * Poll for the inspector instead of sleeping a fixed 140ms. The graph re-renders on a software
-       * rasteriser in CI, and a fixed sleep turned a working selection into a flaky failure. The check
-       * itself is unchanged: a node is only "selected" when the inspector names it.
-       */
-      const heading = page.locator('.inspector h3').first();
-      for (let wait = 0; wait < 6 && !selectedTitle; wait++) {
-        if (await heading.count()) {
-          const text = (await heading.textContent({ timeout: 500 }).catch(() => '') ?? '').trim();
-          if (text) selectedTitle = text;
-        }
-        if (!selectedTitle) await page.waitForTimeout(110);
+  /*
+   * Deterministic selection. The old sweep clicked a coarse 9x11 grid and hoped a node was under the
+   * cursor: at district scale that is a ~1% hit chance per click, so it passed by luck and failed by
+   * luck. Now the hover readout is used as the locator - move the pointer until the cursor is provably
+   * over a node, then click exactly there. This also verifies the hover readout itself.
+   */
+  const cols = 44;
+  const rows = 26;
+  for (let gy = 1; gy < rows && !hoveredAt; gy += 1) {
+    for (let gx = 1; gx < cols && !hoveredAt; gx += 1) {
+      const x = box.x + (box.width * gx) / cols;
+      const y = box.y + (box.height * gy) / rows;
+      await page.mouse.move(x, y);
+      await page.waitForTimeout(70);
+      const tip = page.locator('.galaxy-tip');
+      if ((await tip.count()) && (await tip.isVisible().catch(() => false))) {
+        hoveredAt = { x, y, text: (await tip.innerText()).trim() };
       }
     }
   }
+  if (hoveredAt) {
+    await page.mouse.click(hoveredAt.x, hoveredAt.y);
+    for (let wait = 0; wait < 8 && !selectedTitle; wait += 1) {
+      const heading = page.locator('.inspector h3').first();
+      if (await heading.count()) {
+        const text = (await heading.textContent({ timeout: 500 }).catch(() => '') ?? '').trim();
+        if (text) selectedTitle = text;
+      }
+      if (!selectedTitle) await page.waitForTimeout(110);
+    }
+  }
 }
+ok('hovering a node names it', !!hoveredAt, hoveredAt ? hoveredAt.text.slice(0, 80) : 'no node under any probed point');
 body = await page.locator('body').innerText();
 ok('clicking a rendered node selects it', !!selectedTitle, selectedTitle ?? 'no node hit');
 if (selectedTitle) {

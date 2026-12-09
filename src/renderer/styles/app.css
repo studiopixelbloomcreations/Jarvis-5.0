@@ -590,3 +590,22 @@ pre.log {
 }
 .result-search:focus { border-color: rgba(84, 214, 190, .7); }
 .result-search::placeholder { color: var(--dim, #6f8794); }
+
+/* Galaxy-scoped hover readout. Kept inside a graph-only class so no other screen inherits it. */
+.galaxy-tip {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  max-width: 340px;
+  padding: 5px 9px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text, #dff6ff);
+  background: rgba(4, 12, 18, .92);
+  border: 1px solid rgba(84, 214, 190, .35);
+  border-radius: 6px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .5);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
